@@ -1,6 +1,6 @@
 ---
 title: "Why Building on Cloudflare's Developer Platform Makes Sense"
-date: 2026-12-03
+date: 2026-12-06
 description: "Why teams that ship fast should build on Cloudflare Workers: no servers to run, usage-based pricing vs. Lambda and Cloud Run – and when it's not a fit."
 tags: ["developers", "cloudflare"]
 type: "article"
@@ -9,7 +9,7 @@ draft: true
 
 Most teams do not lose time writing features. They lose it on everything around them: picking regions, sizing VMs, running a reverse proxy and a load balancer, writing autoscaling policies, locking down origin firewalls, patching servers – and paying for all of it at 3 AM when nobody is using it.
 
-[Cloudflare's Developer Platform](https://workers.cloudflare.com/) removes most of that list. You deploy code, and it runs in [330+ cities](https://www.cloudflare.com/products/workers/). There is one region, and it is [Earth](https://developers.cloudflare.com/reference-architecture/diagrams/serverless/serverless-global-apis/).
+[Cloudflare's Developer Platform](https://workers.cloudflare.com/) removes most of that list. You deploy code, and it runs in [330+ cities](https://www.cloudflare.com/network/). There is one region, and it is [Earth](https://developers.cloudflare.com/reference-architecture/diagrams/serverless/serverless-global-apis/).
 
 This post is for startups and product teams that want to move fast – whether you are building a **new application** or a **new feature on top of one you already self-host** – and it is honest about where the platform does *not* fit.
 
@@ -22,14 +22,16 @@ This post is for startups and product teams that want to move fast – whether y
 | **TRADITIONAL STACK** | **ON THE DEVELOPER PLATFORM** |
 | --- | --- |
 | VMs or containers, OS and runtime patching | Deploy code. Cloudflare runs the runtime and ships V8 security fixes [within a day](https://developers.cloudflare.com/workers/reference/security-model/#v8-bugs-and-the-patch-gap). |
-| Reverse proxy and TLS certificates | Built in. A [Custom Domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) creates the DNS record and certificate for you. |
+| Reverse proxy and TLS certificates | [Built in](https://developers.cloudflare.com/fundamentals/concepts/how-cloudflare-works/). A [Custom Domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) creates the DNS record and certificate for you. |
 | Load balancers, autoscaling, capacity plans | None. Workers [scale automatically](https://developers.cloudflare.com/workers/platform/limits/#daily-requests), with no general requests-per-second limit. |
 | Multi-region deployment and failover | Every Worker runs everywhere. [Placement](https://developers.cloudflare.com/workers/configuration/placement/) moves it next to a distant backend when that is faster. |
 | NAT gateways, origin firewalls and security groups | Workers have outbound Internet access, and a new app has no origin to expose. Existing private services stay private behind [Workers VPC](https://developers.cloudflare.com/workers-vpc/) and an outbound-only [Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/). |
-| A separate DDoS, WAF and bot vendor | Same network. DDoS mitigation is automatic; WAF, bot and rate limiting rules are configuration, not procurement – see [below](#automatic-vs-what-you-turn-on). |
+| A separate DDoS, WAF and bot vendor | Same network. DDoS mitigation is automatic; bot, WAF and rate limiting rules are a simple configuration – see [below](#automatic-vs-what-you-turn-on). |
 | Credentials in `.env` files and vaults | [Bindings](#bindings-capabilities-instead-of-credentials) instead of keys; secrets via `wrangler secret put` or [Secrets Store](https://developers.cloudflare.com/secrets-store/). |
-| Cron boxes, job runners, brokers, log shippers | [Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/), [Queues](https://developers.cloudflare.com/queues/), [Workflows](https://developers.cloudflare.com/workflows/), [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) and [Logpush](https://developers.cloudflare.com/logs/logpush/). |
+| Cron boxes, job runners, brokers, log shippers | [Event Subscriptions](https://developers.cloudflare.com/workers/ci-cd/builds/event-subscriptions/), [Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/), [Queues](https://developers.cloudflare.com/queues/), [Workflows](https://developers.cloudflare.com/workflows/), [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) and [Logpush](https://developers.cloudflare.com/logs/logpush/). |
 | Blue/green deployment tooling | [Gradual deployments](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/) and [rollbacks](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) to any of the last 100 versions. |
+
+That reverse proxy is not a theoretical burden. When [nginx2root](https://blog.cloudflare.com/nginx2root/) – five memory-corruption bugs in nginx that can let an unauthenticated attacker run code – was disclosed on 18 November 2026, every team running nginx had to patch immediately. Origins reachable through Cloudflare's proxy were shielded from the HTTP/2 and HTTP/3 variants while their owners patched, and an application built on Workers had no nginx of its own to patch at all.
 
 <figure style="margin: 2rem 0; overflow-x: auto;">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 466" preserveAspectRatio="xMidYMid meet" style="width:100%;min-width:600px;max-width:760px;height:auto;font-family:system-ui,sans-serif;display:block;margin:0 auto;" role="img" aria-label="Comparison of request paths. Traditional single-region stack: users, a load balancer with a separate security vendor, a reverse proxy, app servers, a database and a NAT gateway, all operated by you. Developer Platform: users reach Cloudflare's network, where edge security, your Worker and its storage bindings are operated by Cloudflare, with an optional existing origin reached through an outbound-only Tunnel.">
@@ -104,14 +106,14 @@ The book's [strategic assessment chapter](https://architectingoncloudflare.com/c
 | WAF | **Partly** – Free plans get the [Free Managed Ruleset](https://developers.cloudflare.com/waf/managed-rules/) by default. The full Managed Ruleset, custom rules and rate limiting rules are yours to deploy. |
 | Bot protection | **No** – Bot Fight Mode or Bot Management needs to be turned on and tuned for your clients. |
 | Identity-aware access | **No** – add [Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) for internal tools, admin routes and preview URLs. |
-| Logs and traces | **No** – enable observability in your Worker configuration. |
-| Spend guardrails | **No** – set CPU limits, rate limits and [budget alerts](#keep-spend-visible-alerts-thresholds-and-the-billable-usage-api). |
+| Logs and traces | **No** – enable [observability](https://developers.cloudflare.com/workers/observability/) in your Worker configuration. |
+| Spend guardrails | **No** – set CPU limits, rate limits, [spending limits and budget alerts](#keep-spend-visible-and-capped). |
 
 ---
 
 ## Pay for Work, Not for Idle Capacity
 
-A classic origin has a floor: VMs, load balancers, NAT gateways and spare capacity sized for your peak, billed by the hour whether anyone visits or not – plus egress. The bill tracks what you **provisioned**. On Workers, it tracks what you **used**. From the [pricing page](https://developers.cloudflare.com/workers/platform/pricing/):
+A classic origin has a floor: VMs, load balancers, NAT gateways and spare capacity sized for your peak, billed by the hour whether anyone visits or not – plus egress. The bill tracks what you **provisioned**. On Workers, it tracks what you **used**. From the [pricing page](https://developers.cloudflare.com/workers/platform/pricing/) (as of December 3rd, 2026):
 
 | | **WORKERS FREE** | **WORKERS PAID** |
 | --- | --- | --- |
@@ -124,7 +126,7 @@ A classic origin has a floor: VMs, load balancers, NAT gateways and spare capaci
 
 Cloudflare's own examples: **15 million requests** a month at 7 ms CPU each cost **$8.00** in total; **100 million** cost **$45.40**. If 80% of those 15 million are static assets, you pay only the **$5.00** base. This website is served entirely from [Static Assets](https://developers.cloudflare.com/workers/static-assets/) and never invokes a Worker.
 
-- **CPU, not wall-clock.** A Worker waiting on a database or an LLM API is not billed for the wait. microagi moved [more than a petabyte](https://www.microagi.ai/articles/delivery-platform) through streaming Workers for about $500 for exactly this reason: a Worker that streams bytes spends almost all of its time waiting on the network.
+- **CPU, not wall-clock.** A Worker waiting on a database or an LLM API is not billed for the wait. As a practical example: _microagi_ moved [more than a petabyte](https://www.microagi.ai/articles/delivery-platform) through streaming Workers for about $500 for exactly this reason: a Worker that streams bytes spends almost all of its time waiting on the network.
 - **Durable Objects hibernate.** They are [billed for duration](https://developers.cloudflare.com/durable-objects/platform/pricing/) only while active. With the [WebSocket Hibernation API](https://developers.cloudflare.com/durable-objects/best-practices/websockets/), idle connections stay open at no duration cost.
 - **No egress or request tax on architecture.** R2, D1, KV and Queues do not charge for data transfer, and calls over a [Service Binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/) add no request fees.
 
@@ -132,15 +134,15 @@ All rates are on one page: [cloudflare.com/rates](https://www.cloudflare.com/rat
 
 ### How It Differs from Hyperscaler Serverless
 
-AWS Lambda and Google Cloud Run are also pay-per-use, so the difference is not *whether* you pay for usage but *which* usage you pay for. Pay-as-you-go list prices, as published on [AWS](https://aws.amazon.com/lambda/pricing/) (US East, N. Virginia) and [Google Cloud](https://cloud.google.com/run/pricing) (Iowa, `us-central1`):
+AWS Lambda and Google Cloud Run are also pay-per-use, so the difference is not *whether* you pay for usage but *which* usage you pay for. Pay-as-you-go list prices, as published on [AWS](https://aws.amazon.com/lambda/pricing/) (US East, N. Virginia, `us-east-1`) and [Google Cloud](https://cloud.google.com/run/pricing) (South Carolina, `us-east1`):
 
 | | **AWS LAMBDA** | **GOOGLE CLOUD RUN** (request-based billing) | **CLOUDFLARE WORKERS** |
 | --- | --- | --- | --- |
-| **Compute is billed on** | Memory × duration (GB-seconds), wall-clock, rounded up to 1 ms, including initialization code | Instance time (vCPU-seconds + GiB-seconds) while handling requests, rounded up to 100 ms; concurrent requests share an instance | CPU time only; waiting is free |
+| **Compute is billed on** | Memory × duration (GB-seconds), wall-clock, rounded up to 1 ms, including initialization code | Instance time (vCPU-seconds + GiB-seconds) while handling requests, rounded up to 100 ms; concurrent requests share an instance | CPU time used only; waiting is free |
 | **Compute price** | $0.0000166667 per GB-s (x86), $0.0000133334 (Arm) | $0.000024 per vCPU-s + $0.0000025 per GiB-s | $0.02 per million CPU-ms |
 | **Requests** | $0.20 per million | $0.40 per million | $0.30 per million |
 | **Monthly free allowance** | 1M requests, 400,000 GB-s | 2M requests, 180,000 vCPU-s, 360,000 GiB-s | 10M requests, 30M CPU-ms (Paid plan) |
-| **Public HTTPS front door** | Separate: [API Gateway](https://aws.amazon.com/api-gateway/pricing/) HTTP API at $1.00 per million requests is a common choice | Built-in `run.app` URL; custom domains and multi-region usually add a load balancer | Built in |
+| **Public HTTPS front door** | Separate: [API Gateway](https://aws.amazon.com/api-gateway/pricing/) HTTP API at $1.00 per million requests is a common choice | Built-in `run.app` URL; custom domains and multi-region usually add a load balancer | Built in `workers.dev`; custom domain |
 | **Internet egress** | [$0.09 per GB](https://aws.amazon.com/ec2/pricing/on-demand/) after 100 GB free per month | [$0.12 per GiB](https://cloud.google.com/vpc/network-pricing) (Premium Tier, to North America) after 1 GiB | Not billed |
 | **Deployment scope** | One region per deployment | One region per service | Every location |
 
@@ -177,14 +179,15 @@ What moves the result:
 - **VPCs.** Lambda functions inside a VPC that call the Internet need a [NAT gateway](https://aws.amazon.com/vpc/pricing/): $0.045 per hour per Availability Zone (about $33 per month each) plus $0.045 per GB processed, before the first request.
 - **Where hyperscalers win.** Compute-heavy, steady workloads, large memory footprints, and existing commitments or credits can tip the balance the other way.
 
-> **Illustrative only.** Public pay-as-you-go list prices published on aws.amazon.com and cloud.google.com in October 2026, for a single region, before taxes, credits, commitments or negotiated discounts. Prices vary by region and change over time. Model your own workload with the [AWS Pricing Calculator](https://calculator.aws/#/), the [Google Cloud Pricing Calculator](https://cloud.google.com/products/calculator), and Cloudflare's [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/).
+> **Illustrative only.** Public pay-as-you-go list prices published on aws.amazon.com and cloud.google.com, last checked in December 2026, for a single region, before taxes, credits, commitments or negotiated discounts. Prices vary by region and change over time. Model your own workload with the [AWS Pricing Calculator](https://calculator.aws/#/), the [Google Cloud Pricing Calculator](https://cloud.google.com/products/calculator), and Cloudflare's [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/).
 
-### Keep Spend Visible: Alerts, Thresholds and the Billable Usage API
+### Keep Spend Visible and Capped
 
 Usage-based billing only feels safe if you can see it. For Pay-as-you-go (self-serve) accounts, Cloudflare provides:
 
 | **TOOL** | **WHAT IT DOES** |
 | --- | --- |
+| [Spending limits](https://developers.cloudflare.com/billing/manage/spend-management/) (Spend Management) | Pauses Workers or Durable Objects when the billing period's spend reaches a limit you set, with email alerts at thresholds before that. Static assets keep serving. |
 | [Billable usage dashboard](https://developers.cloudflare.com/billing/manage/billable-usage/) | Daily, per-product usage costs from the same data that generates your invoice. |
 | [Budget alerts](https://developers.cloudflare.com/billing/manage/budget-alerts/) | Emails you when account-wide usage spend crosses a dollar amount you set. |
 | [Usage-based billing notifications](https://developers.cloudflare.com/billing/understand/usage-based-billing/#usage-based-billing-notifications) | Per-product thresholds on a metric such as requests or bytes (Professional plan or higher). |
@@ -197,9 +200,16 @@ curl "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/billable-usage?f
   -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN"
 ```
 
-The dashboard, budget alerts and the API are self-serve features today; Cloudflare says an equivalent for Enterprise contracts is in the works. Enterprise accounts and startup program participants are not subject to threshold billing.
+Spending limits work from the dashboard, the API or `cf`:
 
-> **Alerts inform; limits stop.** Budget alerts do not pause or cap usage. Pair them with a [`limits.cpu_ms`](https://developers.cloudflare.com/workers/platform/limits/#cpu-time) cap per Worker and the Rate Limiting binding to guard against runaway bills and denial-of-wallet attacks. Also remember that Workers run [before the zone cache](https://developers.cloudflare.com/workers/reference/how-the-cache-works/), so a request that invokes a Worker is billed even when the Worker's own `fetch()` is answered from cache. [Workers Cache](#close-to-your-users-and-to-your-database), which sits in front of the Worker, bills every request at the request rate but skips CPU time on hits. The book's [chapter on cost modelling](https://architectingoncloudflare.com/chapter-20) goes deeper.
+```bash
+# Pause Workers when this billing period's Workers spend reaches $100
+cf billing spend-policies create --body '{"name":"Workers cap","product_id":"workers","enabled":true,"threshold_cents":10000,"action":"usage_block","notification_email":"me@example.com"}'
+```
+
+These are self-serve (pay-as-you-go) features today; [Spend Management](https://blog.cloudflare.com/spend-management/) covers Workers and Durable Objects first, with more products to follow. For the Billable Usage API, Cloudflare says an equivalent for Enterprise contracts is in the works. Enterprise accounts and startup program participants are normally not subject to threshold billing.
+
+> **Alerts inform; limits stop.** Budget alerts never pause anything; a spending limit does. Once it triggers, new paid invocations – including Cron Triggers and Queue consumers – are rejected until you raise the limit or the next billing period starts. Enforcement runs on usage data that is up to about 10 minutes old, so keep a [`limits.cpu_ms`](https://developers.cloudflare.com/workers/platform/limits/#cpu-time) cap per Worker and the [Rate Limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) as the first line against runaway code and denial-of-wallet attacks. For AI calls, [AI Gateway policies](https://developers.cloudflare.com/ai-gateway/features/policies/) cap spend per user, team or model. Also remember that Workers run [before the zone cache](https://developers.cloudflare.com/workers/reference/how-the-cache-works/), so a request that invokes a Worker is billed even when the Worker's own `fetch()` is answered from cache. [Workers Cache](#close-to-your-users-and-to-your-database), which sits in front of the Worker, bills every request at the request rate but skips CPU time on hits. The book's [chapter on cost modelling](https://architectingoncloudflare.com/chapter-20) goes deeper.
 
 ---
 
@@ -209,9 +219,9 @@ The dashboard, budget alerts and the API are self-serve features today; Cloudfla
 
 Workers do not boot a container per function. [Each Worker runs in a V8 isolate](https://developers.cloudflare.com/workers/reference/how-workers-works/) inside an already-running runtime – about a hundred times faster to start than a Node process in a container, with an order of magnitude less memory. That removes VM cold starts and makes running *every* Worker in *every* location economical. The average Worker uses about [2.2 ms of CPU](https://developers.cloudflare.com/workers/platform/limits/#cpu-time) per request.
 
-Write them in [JavaScript, TypeScript, Python or Rust](https://developers.cloudflare.com/workers/languages/) (or anything that compiles to WebAssembly), against web-standard [runtime APIs](https://developers.cloudflare.com/workers/runtime-apis/) plus a [subset of Node.js](https://developers.cloudflare.com/workers/runtime-apis/nodejs/), over [HTTP, WebSockets, outbound TCP and email](https://developers.cloudflare.com/workers/reference/protocols/).
+Write them in [JavaScript, TypeScript, Python or Rust](https://developers.cloudflare.com/workers/languages/) (or anything that compiles to WebAssembly), against web-standard [runtime APIs](https://developers.cloudflare.com/workers/runtime-apis/) plus a [subset of Node.js](https://developers.cloudflare.com/workers/runtime-apis/nodejs/), over [HTTP, WebSockets, TCP and email](https://developers.cloudflare.com/workers/reference/protocols/) – with inbound TCP in public beta.
 
-Fan-out got easier, too. Cloudflare [relaxed the simultaneous connection limit](https://developers.cloudflare.com/changelog/post/2026-04-09-relaxed-connection-limiting/): the six-connection cap per invocation now applies only while a connection waits for its response headers, so a Worker can stream many responses at once. The runtime also no longer cancels connections that look idle during brief internal pauses – such as gzip decompression – which removes spurious `Response closed due to connection limit` errors and improves throughput. It is the behavior microagi's [petabyte-scale transfers](https://www.microagi.ai/articles/delivery-platform) rely on.
+Fan-out got easier, too. Cloudflare [relaxed the simultaneous connection limit](https://developers.cloudflare.com/changelog/post/2026-04-09-relaxed-connection-limiting/): the six-connection cap per invocation now applies only while a connection waits for its response headers, so a Worker can stream many responses at once. The runtime also no longer cancels connections that look idle during brief internal pauses – such as gzip decompression – which removes spurious `Response closed due to connection limit` errors and improves throughput. It is the behavior _microagi_'s [petabyte-scale transfers](https://www.microagi.ai/articles/delivery-platform) rely on.
 
 ### A Security Model You Did Not Have to Build
 
@@ -226,7 +236,7 @@ That separates you from other Cloudflare customers. It does not isolate *your* t
 
 ### Bindings: Capabilities Instead of Credentials
 
-A [binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/) is, in Cloudflare's words, "a permission and an API in one piece". Declare it in config, and the resource appears on `env` – no access keys or connection strings in the code to leak.
+A [binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/) is, in Cloudflare's words, _"a permission and an API in one piece"_. Declare it in config, and the resource appears on `env` – no access keys or connection strings in the code to leak.
 
 ```jsonc
 // wrangler.jsonc (excerpt)
@@ -258,12 +268,12 @@ export default {
 | Config, flags, sessions | [KV](https://developers.cloudflare.com/kv/) |
 | Real-time and per-entity state | [Durable Objects](https://developers.cloudflare.com/durable-objects/) |
 | Background and multi-step jobs | [Queues](https://developers.cloudflare.com/queues/), [Workflows](https://developers.cloudflare.com/workflows/) |
-| Event streams with replay | [K2](https://developers.cloudflare.com/k2/) (public beta) |
-| Git repos per project, user, session or agent task | [Artifacts](https://developers.cloudflare.com/artifacts/) (open beta) |
+| Event streams with replay | [K2](https://developers.cloudflare.com/k2/) |
+| Git repos per project, user, session or agent task | [Artifacts](https://developers.cloudflare.com/artifacts/) |
 | Images, email, a headless browser | [Images](https://developers.cloudflare.com/images/optimization/binding/), [Email Service](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/), [Browser Run](https://developers.cloudflare.com/browser-run/) |
 | AI inference and search | [Workers AI](https://developers.cloudflare.com/workers-ai/) ([zero data retention](https://developers.cloudflare.com/workers-ai/platform/data-usage/) for inference), [AI Search](https://developers.cloudflare.com/ai-search/), [Vectorize](https://developers.cloudflare.com/vectorize/) |
 | Rate limiting in code | [Rate Limiting](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) |
-| Untrusted or AI-generated code | [Dynamic Workers](https://developers.cloudflare.com/dynamic-workers/) |
+| Untrusted or AI-generated code | [Dynamic Workers](https://developers.cloudflare.com/dynamic-workers/), [Durable Object Facets](https://developers.cloudflare.com/dynamic-workers/usage/durable-object-facets/), [Sandboxes](https://developers.cloudflare.com/sandbox/) |
 | A full Linux environment | [Containers](https://developers.cloudflare.com/containers/) |
 
 ---
@@ -284,6 +294,7 @@ That one property replaces whole layers of infrastructure:
 - **WebSockets without a socket fleet** – up to 32,768 hibernatable connections per object, with no sticky sessions or pub/sub cluster.
 - **Per-entity consistency** – counters, inventory and booking slots without distributed locks.
 - **Stateful AI agents** – the [Agents SDK](https://developers.cloudflare.com/agents/) is built on them.
+- **Less to operate than it used to be** – calls now [retry automatically](https://developers.cloudflare.com/durable-objects/best-practices/automatic-retries/) on transient failures before they reach the object, and a deploy [lets an active object finish its work](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/) for up to five minutes before it switches code, keeping hibernated WebSockets connected.
 
 If your *customers* run *their* code, [Workers for Platforms](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/how-workers-for-platforms-works/) adds dispatch namespaces with unlimited Workers, untrusted-mode isolation, per-customer limits and egress control – see the [programmable platforms](https://developers.cloudflare.com/reference-architecture/diagrams/serverless/programmable-platforms/) reference architecture.
 
@@ -291,12 +302,12 @@ If your *customers* run *their* code, [Workers for Platforms](https://developers
 
 ## Close to Your Users, and to Your Database
 
-A common objection to edge compute is that "the edge is far from your database". It is half right: a Worker that runs next to the user and then makes five sequential queries to a database in one cloud region pays the long round trip five times. But the network that puts Cloudflare [within about 50 ms of roughly 95% of Internet users](https://blog.cloudflare.com/workers-cache/) also sits close to every major cloud region – the point Cloudflare made when it [launched Smart Placement](https://blog.cloudflare.com/announcing-workers-smart-placement/). Being close to your users means being close to your backends too. You decide, per Worker, which one matters.
+A common objection to edge compute is that _"the edge is far from your database"_. It is half right: a Worker that runs next to the user and then makes five sequential queries to a database in one cloud region pays the long round trip five times. But the network that puts Cloudflare [within about 50 ms of roughly 95% of Internet users](https://blog.cloudflare.com/tricky-internet-measurement/#visualization-and-representation) also [sits](https://cdncloudmap.com/) close to every major cloud region – the point Cloudflare made when it [launched Smart Placement](https://blog.cloudflare.com/announcing-workers-smart-placement/). Being close to your users means being close to your backends too. You decide, per Worker, which one matters.
 
 | **OPTION** | **USE IT WHEN** | **CONFIGURATION** |
 | --- | --- | --- |
 | Default | The work needs only the request, a cache or globally replicated data: authentication, redirects, personalization, cached reads | None |
-| [Smart Placement](https://developers.cloudflare.com/workers/configuration/placement/) (beta) | The Worker calls several back ends, or you do not know where they are | `"placement": { "mode": "smart" }` |
+| [Smart Placement](https://developers.cloudflare.com/workers/configuration/placement/) | The Worker calls several back ends, or you do not know where they are | `"placement": { "mode": "smart" }` |
 | Placement hint: cloud region | One back end in a known AWS, Google Cloud or Azure region | `"placement": { "region": "aws:us-east-1" }` |
 | Placement hint: host (experimental) | One back end outside the big clouds | `"placement": { "host": "db.example.com:5432" }`, or `hostname` for an HTTP API |
 
@@ -361,20 +372,22 @@ Cloudflare's docs put the gain at 20–30 ms per query from a distant region dow
 
 **Containers follow their own placement rules.** A [Container](https://developers.cloudflare.com/containers/) instance starts at the nearest location that already has its image, and [requests keep going there](https://developers.cloudflare.com/containers/concepts/architecture/#requests-to-running-containers) while it runs; after a restart it may start somewhere else. Each instance is driven by a Durable Object, and the two are [not guaranteed to run in the same location](https://developers.cloudflare.com/containers/concepts/architecture/#starting-a-container). When location matters – for latency to a backend or for compliance – set [placement constraints](https://developers.cloudflare.com/containers/concepts/placement/): `regions` such as `WEUR` and `EEUR`, a `jurisdiction`, or both.
 
-That is the real point: a system on Cloudflare is not a choice between "edge" and "cloud". Each component runs where it makes the most sense – near the user, near the data, or behind a cache – and, when regulation requires it, the platform can also [restrict where the data lives](#shared-responsibility-what-the-platform-will-not-do-for-you).
+That is the real point: a system on Cloudflare is not a choice between _"edge"_ and _"cloud"_. Each component runs where it makes the most sense – near the user, near the data, or behind a cache – and, when regulation requires it, the platform can also [restrict where the data lives](#shared-responsibility-what-the-platform-will-not-do-for-you).
 
 ---
 
 ## Small Services, Faster Patches
 
-Attackers use AI now, too. Cloudflare's [post on adaptive application security](https://blog.cloudflare.com/ai-era-framework/) describes an incident in which AI agents discovered previously unknown vulnerabilities, reused exposed credentials and moved between cloud environments, reaching admin-level access across multiple clusters in under 13 hours. Its conclusion: patching faster remains important, but patching alone cannot close the gap. And when Cloudflare [tested its own WAF with frontier models](https://blog.cloudflare.com/adaptive-ai-waf-testing/), what the models did best was iterate and mutate attack payloads faster than any human could.
+Attackers use AI now, too. Cloudflare's [post on adaptive application security](https://blog.cloudflare.com/ai-era-framework/) describes an incident in which AI agents discovered previously unknown vulnerabilities, reused exposed credentials and moved between cloud environments, reaching admin-level access across multiple clusters in under 13 hours. Its conclusion: patching faster remains important, but patching alone cannot close the gap. And when Cloudflare [tested its own WAF with frontier models](https://blog.cloudflare.com/adaptive-ai-waf-testing/), what the models did best was iterate and mutate attack payloads faster than any human could. The tooling is spreading fast: in November 2026, Cloudflare reported [more than 50 families of AI penetration-testing frameworks](https://blog.cloudflare.com/adapting-to-ai-penetration-testing-orchestrators/) scanning its customers, and recommended a layered model of WAF and rate limits, bot defense, identity-gated access and schema validation.
+
+> Learn how to [defend against Agentic AI Attacks with Cloudflare](/articles/defending-against-agentic-ai-attacks-cloudflare/).
 
 An architecture of small Workers helps on both sides of that race – limiting what an attacker can reach, and shortening the time from finding a bug to shipping the fix:
 
 - **Smaller units are easier to review.** A Worker that does one job is small enough for a person – or an AI reviewer – to reason about end to end, so a reported flaw is quicker to locate, fix and test.
 - **Patch one service, not the monolith.** Each Worker has its own versions: ship the fix to the affected Worker with a [gradual deployment](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/), watch its error rate, and [roll back](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) in one command if needed. Nothing else is rebuilt or redeployed.
 - **Least privilege by construction.** Each Worker gets only the bindings it needs, so a flaw in the search Worker cannot read the billing database: it has no binding to it. Internal services reached only through [service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/) need no public URL at all.
-- **Contain while you fix.** WAF managed rules can block an exploit at the edge before your patch ships. For recent React Server Components vulnerabilities, Cloudflare's rules were [on by default](https://developers.cloudflare.com/changelog/post/2026-05-06-react-nextjs-vulnerabilities/) for every customer using the Cloudflare Managed Ruleset, including Free plans using the Free Managed Ruleset.
+- **Contain while you fix.** WAF managed rules can block an exploit at the edge before your patch ships. For ruby2shell, a flaw disclosed in November 2026 that lets attackers corrupt memory in default Rails and Sinatra apps without logging in, Cloudflare's WAF [blocks the attack for every customer](https://blog.cloudflare.com/ruby2shell-waf-protection/), including Free plans; for earlier React Server Components vulnerabilities, the rules were likewise [on by default](https://developers.cloudflare.com/changelog/post/2026-05-06-react-nextjs-vulnerabilities/).
 - **The runtime is not your backlog.** Cloudflare usually ships V8 security fixes within a day; you patch your code, not the platform under it.
 - **Close the loop with agents.** [Issues](https://developers.cloudflare.com/workers/observability/issues/) groups production errors and can hand them – with stack traces, logs and the Worker version – to a coding agent. In a small service, the fix it proposes touches one Worker.
 - **Splitting costs nothing extra.** Calls over service bindings add no request fees and do not cross the public Internet.
@@ -452,7 +465,7 @@ Assets, server-side rendering, APIs, storage, queues and AI ship as one deploy. 
 A Worker on a [route](https://developers.cloudflare.com/workers/configuration/routing/routes/) of your proxied zone runs before the request reaches your origin, so you can add capabilities without migrating anything:
 
 - **Offload Layer 7 logic** – Canva [moved redirects and security headers](https://www.cloudflare.com/case-studies/canva/) out of hundreds of backend microservices.
-- **Personalize at the edge** – OneTrust serves geo-specific consent banners from Workers at about 64 billion hits a week.
+- **Personalize at the edge** – OneTrust [serves geo-specific consent banners](https://www.cloudflare.com/case-studies/onetrust/) from Workers at about 64 billion hits a week.
 - **Experiment without client changes** – [A/B testing with Workers and KV](https://developers.cloudflare.com/reference-architecture/diagrams/serverless/a-b-testing-using-workers/).
 - **Front your APIs** – a router Worker authenticates and fans out to services and databases ([serverless global APIs](https://developers.cloudflare.com/reference-architecture/diagrams/serverless/serverless-global-apis/)).
 - **Migrate route by route** – Lovable put [a proxy Worker in front of two frameworks](https://lovable.dev/blog/how-we-migrated-lovable-dev-away-from-nextjs) and ramped each route group from 1% to 100% of users.
@@ -460,15 +473,15 @@ A Worker on a [route](https://developers.cloudflare.com/workers/configuration/ro
 
 ### Hybrid, Multi-Cloud and Global Teams Benefit Most
 
-The more fragmented your backends and the more spread out your users, the more a single programmable layer in front of everything pays off. The book calls this the [hybrid edge pattern](https://architectingoncloudflare.com/chapter-22): Workers as a global routing layer that happens to run code.
+The more fragmented your backends and the more spread out your users, the more a single programmable layer in front of everything pays off. The book calls this the [hybrid edge pattern](https://architectingoncloudflare.com/chapter-22/#the-hybrid-edge-pattern): Workers as a global routing layer that happens to run code.
 
 - **One front door for every backend.** Route by hostname or path to AWS, Google Cloud, Azure or on-premises, and apply the same authentication, rate limiting and logging to all of them – instead of one gateway per cloud.
 - **Compute next to each backend.** Give each backend-facing Worker its own placement hint, such as `"region": "aws:us-east-1"` or `"region": "gcp:us-east4"`, and call it from the front Worker over a service binding, so each runs close to its own data – see [Close to Your Users, and to Your Database](#close-to-your-users-and-to-your-database).
-- **Private connectivity without a VPN mesh.** Run a [Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) in each environment and reach private services through [Workers VPC](https://developers.cloudflare.com/workers-vpc/) bindings (beta), or existing databases through [Hyperdrive](https://developers.cloudflare.com/hyperdrive/) – no public IPs, no inbound firewall rules, no cross-cloud peering.
+- **Private connectivity without a VPN mesh.** Run a [Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) in each environment and reach private services through [Workers VPC](https://developers.cloudflare.com/workers-vpc/) bindings (now with [your own CA and mTLS](https://developers.cloudflare.com/changelog/post/2026-11-18-custom-ca-mtls/)), or existing databases through [Hyperdrive](https://developers.cloudflare.com/hyperdrive/) – no public IPs, no inbound firewall rules, no cross-cloud peering. For a whole private origin, [services for private origins](https://blog.cloudflare.com/private-origins-public-to-private/) (generally available since October 2026) let a proxied DNS record point at a private IP over your Cloudflare One connection, with the WAF, caching and Workers still in front.
 - **Shared data without paying egress twice.** R2 charges no egress, so it can act as a neutral store that every cloud and every user reads from ([egress-free multi-cloud storage](https://developers.cloudflare.com/reference-architecture/diagrams/storage/egress-free-storage-multi-cloud/)).
 - **Failover across providers.** [Load Balancing](https://developers.cloudflare.com/load-balancing/), a usage-based add-on, health-checks origin pools in different clouds and steers traffic between them.
 - **A global audience, without a global footprint.** Users far from your one region gain the most: authentication, redirects, personalization and cached or static responses are answered near them, and only the work that needs the origin travels to it – ideally to a Worker already placed next to that origin.
-- **Move data between clouds.** microagi [streams petabyte-scale datasets](https://www.microagi.ai/articles/delivery-platform) from a neutral staging bucket into each customer's own cloud – AWS, Google Cloud, Azure or R2 – with Workers and Queues. Its queue messages carry presigned URLs, never credentials.
+- **Move data between clouds.** _microagi_ [streams petabyte-scale datasets](https://www.microagi.ai/articles/delivery-platform) from a neutral staging bucket into each customer's own cloud – AWS, Google Cloud, Azure or R2 – with Workers and Queues. Its queue messages carry presigned URLs, never credentials.
 
 <figure style="margin: 2rem 0; overflow-x: auto;">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 386" preserveAspectRatio="xMidYMid meet" style="width:100%;min-width:600px;max-width:760px;height:auto;font-family:system-ui,sans-serif;display:block;margin:0 auto;" role="img" aria-label="Hybrid and multi-cloud edge pattern. Users in the Americas, Europe and Asia-Pacific reach a front Worker on Cloudflare's network, which applies authentication, limits and logging. It hands requests to a Worker placed near AWS us-east-1, which reaches Postgres through Hyperdrive, to a Worker placed near Google Cloud us-east4, which reaches a private API through Tunnel, and to a Workers VPC binding that reaches an on-premises service through Tunnel. R2 holds shared data that any cloud or user can read without egress fees.">
@@ -541,7 +554,7 @@ The more fragmented your backends and the more spread out your users, the more a
 | [**Discord**](https://discord.com/blog/how-we-moved-discord-voice-to-the-edge) | Over 80% of voice and video traffic, in containers across Cloudflare's network. | 70%+ of migrated regions improved; Frankfurt ping down 34%. A candid read on region-by-region rollout. |
 | [**microagi**](https://www.microagi.ai/articles/delivery-platform) | Delivers robot-learning datasets – petabytes, millions of files – into each customer's own cloud with a fleet of Workers and Queues. | Up to 59 TB/h, and more than a petabyte moved for about $500. Their lesson: unhandled errors kept Queues from [scaling consumers](https://developers.cloudflare.com/queues/configuration/consumer-concurrency/); fixing them let concurrency climb from about 20 to 250. |
 | [**Shopify**](https://www.cloudflare.com/case-studies/shopify/) | Workers and Workers for Platforms for storefront personalization and checkout, SSL for SaaS for millions of domains. | Checkouts run close to the buyer. |
-| [**OneTrust**](https://www.cloudflare.com/case-studies/onetrust/) | Geo-based consent banners and cross-device consent sync. | “Latency was halved, and our costs went down by 90%.” |
+| [**OneTrust**](https://www.cloudflare.com/case-studies/onetrust/) | Geo-based consent banners and cross-device consent sync. | "Latency was halved, and our costs went down by 90%." |
 | [**C&A**](https://www.cloudflare.com/case-studies/c-and-a/) | Serverless e-commerce functions. | Absorbs 10x sale-day peaks without paying for idle capacity. |
 | [**Canva**](https://www.cloudflare.com/case-studies/canva/) | A programmable routing layer in front of hundreds of microservices, managed with Terraform. | Developers ship edge logic without coordinating backend changes. |
 
@@ -552,35 +565,14 @@ The more fragmented your backends and the more spread out your users, the more a
 Cloudflare reports that agents drove 48% of Wrangler usage in the week before it [launched `cf`](https://blog.cloudflare.com/cloudflare-cf-cli-launch/), and the tooling now reflects that:
 
 - **[Agent Setup](https://developers.cloudflare.com/agent-setup/)** connects Claude Code, Codex, Cursor, Copilot and others to Cloudflare's Skills and MCP servers, including a [Code Mode](https://blog.cloudflare.com/code-mode-mcp/) server covering 2,500+ API endpoints in about 1,000 tokens.
-- **[`cf`](https://developers.cloudflare.com/cf/)** (beta) is one CLI for the whole API: 2,900+ commands, JSON output, `--dry-run`, and a typed `cloudflare.config.ts`. `cf migrate` converts Wrangler projects when you are ready.
+- **[`cf`](https://developers.cloudflare.com/cf/)** ([1.0 release candidate](https://developers.cloudflare.com/changelog/post/2026-11-17-release-candidate/)) is one CLI for the whole API: 2,900+ commands, JSON output, `--dry-run`, `cf docs search`, and a typed `cloudflare.config.ts`. It and the MCP servers can now [activate subscriptions](https://developers.cloudflare.com/changelog/post/2026-11-25-activate-pay-as-you-go-cli-mcp/) such as Workers Paid or R2 – MCP clients that support it show the price and ask first. `cf migrate` converts Wrangler projects when you are ready.
 - **[Local Explorer](https://blog.cloudflare.com/cf-cli-local-explorer/)** exposes local KV, R2, D1, Durable Objects and Workflows data through an OpenAPI-described API your agent can use.
 - **Docs for machines** – every docs page has a Markdown version, plus `llms.txt` and [`llms-full.txt`](https://developers.cloudflare.com/cf/llms-full.txt) files.
-- **Production feedback** – [Traces](https://blog.cloudflare.com/cloudflare-tracing/) follow a request through security rules, cache, Workers and origin with OpenTelemetry export, and [Issues](https://blog.cloudflare.com/real-time-issue-detection/) groups errors and hands them to a coding agent. Both are in open beta.
-- **Spend an agent can read** – the [Billable Usage API](https://blog.cloudflare.com/billable-usage-api/) lets the same automation that deploys Workers check what they cost.
+- **Production feedback** – [Traces](https://blog.cloudflare.com/cloudflare-tracing/) follow a request through security rules, cache, Workers and origin with OpenTelemetry export, and [Issues](https://blog.cloudflare.com/real-time-issue-detection/) groups errors and hands them to a coding agent. You can even [send general feedback](https://developers.cloudflare.com/changelog/post/2026-11-23-agent-feedback/) directly to Cloudflare via the CLI.
+- **Spend an agent can read and cap** – the [Billable Usage API](https://blog.cloudflare.com/billable-usage-api/) lets the same automation that deploys Workers check what they cost, and [Spend Management](https://developers.cloudflare.com/billing/manage/spend-management/) lets it set a hard limit.
 - **Learn what a harness is** – a coding agent is a model plus a harness: the loop, tools, context and guardrails that let it act. Google Cloud Tech's [AI harness crash course](https://youtu.be/2C_CefSQEAQ) (about 10 minutes) walks through context and memory, tools and execution flow, sandboxing and prompt-injection defenses, and evaluation.
 
-```bash
-npm install --global cf
-cf auth login
-cf cli search "create D1 database"
-cf d1 create --name my-database --dry-run
-```
-
 Give your agent the [Workers best practices](https://developers.cloudflare.com/workers/best-practices/workers-best-practices/) too: stream bodies, avoid global mutable state, never leave promises floating, use bindings instead of REST calls.
-
----
-
-## Fresh from Birthday Week 2026
-
-Highlights for developers from [Birthday Week](https://www.cloudflare.com/birthday-week/):
-
-- **[`cf` CLI](https://blog.cloudflare.com/cloudflare-cf-cli-launch/)**, generated by the open-source [Forge](https://blog.cloudflare.com/forge-open-source-generation-pipeline/) pipeline.
-- **[Workers KV Instant](https://blog.cloudflare.com/workers-kv-instant/)** – p99 reads under 2 ms and global writes in about 250 ms, for flags and config.
-- **[Containers, rebuilt](https://blog.cloudflare.com/faster-agent-sandboxes/)** – 6x faster starts, runtime-selected images and sizes, snapshots in beta.
-- **[Traces](https://blog.cloudflare.com/cloudflare-tracing/)**, **[Issues](https://blog.cloudflare.com/real-time-issue-detection/)** and [unified observability](https://blog.cloudflare.com/one-observability-platform/).
-- **[Basin](https://blog.cloudflare.com/cloudflare-basin/)** (GA) on Iceberg and R2, and **[K2](https://blog.cloudflare.com/cloudflare-k2-streams/)** serverless event streams.
-- **[Vinext 1.0](https://blog.cloudflare.com/vinext-nextjs-on-vite/)**, [experimental Rust via Emscripten](https://blog.cloudflare.com/rust-workers-emscripten-target/), and [post-quantum ML-KEM/ML-DSA](https://blog.cloudflare.com/workers-ml-kem-ml-dsa-support/) in Workers.
-- **[Enterprise features for everyone](https://blog.cloudflare.com/enterprise-for-all-update/)**, including Logpush on all plans and per-Worker access control.
 
 ---
 
@@ -593,9 +585,9 @@ Serverless – and this platform – is not for every workload. Fit is decided *
 | [Memory](https://developers.cloudflare.com/workers/platform/limits/#memory) | 128 MB per isolate, shared by its concurrent requests | Stream data, or use [Containers](https://developers.cloudflare.com/containers/platform/limits/) (up to 4 vCPU, 12 GiB). |
 | [CPU time](https://developers.cloudflare.com/workers/platform/limits/#cpu-time) | 5 minutes per request (30 s default) | Split work across Queues or Workflows, or run heavy batch jobs in Containers or elsewhere. |
 | [D1](https://developers.cloudflare.com/workers/platform/storage-options/#d1) | 10 GB per database, no cross-database transactions | Partition per tenant, or keep your Postgres/MySQL via Hyperdrive. |
-| [Inbound protocols](https://developers.cloudflare.com/workers/reference/protocols/) | HTTP(S), WebSockets, email; raw inbound TCP is not generally available, and there is no inbound UDP | [Realtime](https://developers.cloudflare.com/realtime/) for WebRTC; other protocols stay on traditional infrastructure. |
+| [Inbound protocols](https://developers.cloudflare.com/workers/reference/protocols/) | HTTP(S), WebSockets, email; inbound TCP (including gRPC to Containers) is in [public beta](https://developers.cloudflare.com/changelog/post/2026-11-19-inbound-tcp/) through Spectrum on Pro plans and above; no inbound UDP | [Realtime](https://developers.cloudflare.com/realtime/) for WebRTC; UDP, and TCP workloads, stay on traditional infrastructure. |
 | Node.js | A [subset](https://developers.cloudflare.com/workers/runtime-apis/nodejs/) of APIs | Check dependencies with native binaries early; replace them or use a Container. |
-| GPUs | Inference via Workers AI only | Train models on a GPU cloud. |
+| GPUs | Inference via Workers AI or [Replicate](https://blog.cloudflare.com/replicate-joins-cloudflare/) | Train models on a GPU cloud. |
 
 The non-technical filters, many from the book's [chapter on when not to use Cloudflare](https://architectingoncloudflare.com/chapter-26), matter as much:
 
@@ -603,19 +595,19 @@ The non-technical filters, many from the book's [chapter on when not to use Clou
 - **Deep hyperscaler integration** – put Workers in front of it rather than unpicking it.
 - **Team and deadline** – switching platforms under a hard deadline can cost more than it saves.
 - **Regulatory scope** – if a regulation or contract mandates a specific cloud, certification or region, confirm that the specific products you plan to use are covered before you build, not after.
-- **Lock-in is a spectrum** – R2 is S3-compatible and cheap to leave; Durable Objects are an architectural commitment.
+- **Lock-in is a spectrum** – R2 is S3-compatible and cheap to leave; Durable Objects are an architectural commitment, although the exit path is getting shorter: [workerd](https://workerd.dev/), the open-source Workers runtime, can now run Workers and Durable Objects as a [self-hosted cluster](https://developers.cloudflare.com/changelog/post/2026-12-03-workerd-self-hosted-durable-objects/) (experimental), and the [Deno team joined Cloudflare](https://blog.cloudflare.com/deno-joins-cloudflare/) to simplify exactly that.
 
 A hybrid – new features and edge logic on Cloudflare, existing systems where they are – is a valid long-term architecture.
 
 ### Shared Responsibility: What the Platform Will Not Do for You
 
-"No infrastructure to manage" does not mean "nothing to own". Like every cloud, Cloudflare works on a shared responsibility model: it secures and operates the platform, and you secure and operate what you build on it. The platform takes over far more of the infrastructure than a VM or container platform does – which makes it easy to forget that the application side of the line has not moved at all.
+_"No infrastructure to manage"_ does not mean _"nothing to own"_. Like every cloud, Cloudflare works on a shared responsibility model: it secures and operates the platform, and you secure and operate what you build on it. The platform takes over far more of the infrastructure than a VM or container platform does – which makes it easy to forget that the application side of the line has not moved at all.
 
 | **CLOUDFLARE IS RESPONSIBLE FOR** | **YOU REMAIN RESPONSIBLE FOR** |
 | --- | --- |
 | Data centers, hardware and network | Your code, its dependencies and your build pipeline |
 | Runtime patching, and isolation between Cloudflare customers (isolates, cordons, process sandbox) | Isolation between *your* tenants and users, in architecture and code: authentication and authorization on every request, tenant-scoped data and bindings, tenant-aware cache keys, and what each tenant's code may reach |
-| DDoS mitigation, TLS termination and certificate renewal | Which WAF, bot, rate limiting and Access rules you enable, and how you tune them |
+| DDoS mitigation, TLS termination | Which WAF, bot, rate limiting and Access rules you enable, and how you tune them |
 | [Encryption at rest](https://developers.cloudflare.com/r2/reference/data-security/) for R2, D1, KV and Durable Objects, and TLS in transit | What data you store, where, for how long, and who can read it |
 | Availability and scaling of the platform | The capacity of your own dependencies, and what happens under overload |
 | Attestations for its infrastructure, such as [SOC 2, ISO, PCI DSS, FedRAMP and C5](https://developers.cloudflare.com/reference-architecture/architectures/security/) | Whether your application, processes and data flows meet the same standards |
@@ -638,11 +630,11 @@ A hybrid – new features and edge logic on Cloudflare, existing systems where t
 - **GDPR means designing for deletion.** A user's data can end up in D1, KV, R2, Durable Objects, logs and backups – erasure and access requests have to reach all of them.
 - **HIPAA eligibility is not HIPAA compliance.** A Business Associate Agreement makes the infrastructure eligible to hold protected health information; your access controls, logging and data handling decide whether the application is compliant.
 - **For PCI DSS, reduce scope.** Let a payment processor tokenize card data, so your Workers only ever handle tokens.
-- **Know what AI inference keeps.** Workers AI commits to [zero data retention](https://developers.cloudflare.com/workers-ai/platform/data-usage/): for standard inference requests, Cloudflare does not keep inputs or outputs once the response is delivered, and it does not use your prompts or outputs to train models. The commitment ends where you add storage: R2, KV, Durable Objects, Vectorize, AI Gateway logging or caching, and your own application logs keep what you write to them. Requests you route through AI Gateway to another provider fall under that provider's terms, and Cloudflare may keep operational metadata such as model IDs, token counts and latency.
+- **Know what AI inference keeps.** Workers AI commits to [zero data retention](https://developers.cloudflare.com/workers-ai/platform/data-usage/): for standard inference requests, Cloudflare does not keep inputs or outputs once the response is delivered, and it does not use your prompts or outputs to train models. The commitment ends where you add storage: R2, KV, Durable Objects, Vectorize, AI Gateway logging or caching, and your own application logs keep what you write to them. Requests you route through AI Gateway to another provider fall under that provider's terms, and Cloudflare may keep operational metadata such as model IDs, token counts and latency. Retention is not the same as isolation: in October 2026, Cloudflare [published a post-mortem](https://blog.cloudflare.com/kv-cache-exposure-remediation/) of a configuration and inference-engine bug through which 155 responses from one Workers AI model (GLM-5.3) contained data from other customers' requests over about two weeks; it found no evidence of deliberate exploitation. Classify what you send to any shared AI service accordingly.
 
 **Data residency is a map, not a switch.** Each control covers one part of the data flow, so map every flow – compute, storage, logs, backups and third-party calls – to the control that governs it.
 
-Start with the stores. D1, Durable Objects, R2, Workers KV and Queues all accept a jurisdiction – `eu`, `us` or `fedramp` – and Artifacts accepts `eu` or `us`. Each is set when the resource is created and cannot be changed afterwards. In every case, Workers can still reach the store from anywhere: a jurisdiction pins the data, not the code. Containers are the exception that pins compute: a `jurisdiction` constraint in their configuration keeps instances inside `eu`, `us` or `fedramp` regions.
+Start with the stores. D1, Durable Objects, R2, Workers KV, Queues and Workflows all accept a jurisdiction – `eu`, `us` or `fedramp` – and Artifacts accepts `eu` or `us`. Each is set when the resource is created and cannot be changed afterwards. In every case, Workers can still reach the store from anywhere: a jurisdiction pins the data, not the code. Containers are the exception that pins compute: a `jurisdiction` constraint in their configuration keeps instances inside `eu`, `us` or `fedramp` regions.
 
 | **RESOURCE** | **A JURISDICTION RESTRICTS** | **WORTH KNOWING** |
 | --- | --- | --- |
@@ -651,6 +643,7 @@ Start with the stores. D1, Durable Objects, R2, Workers KV and Queues all accept
 | [R2](https://developers.cloudflare.com/r2/reference/data-location/#jurisdictional-restrictions) | Where objects are stored and processed | Enterprise customers request `fedramp` through their account team. Logpush's native R2 destination cannot write to a jurisdictional bucket; use its S3-compatible endpoint instead. |
 | [Workers KV](https://developers.cloudflare.com/kv/reference/data-location/) | Where the namespace's data is durably stored | Values can still be **cached outside** the jurisdiction on Cloudflare's network. |
 | [Queues](https://developers.cloudflare.com/queues/configuration/data-location/) | Where messages are stored and processed | A dead letter queue must use the same jurisdiction as its source queue. |
+| [Workflows](https://developers.cloudflare.com/workflows/reference/data-location/) | Where instances run and store data | Set on the `workflows` binding; Wrangler stops a deploy if an existing Workflow has a different jurisdiction. |
 | [Artifacts](https://developers.cloudflare.com/artifacts/guides/data-localization/) | Where repo data is stored and processed | Set per namespace and applied to every repo in it. Reach it through a regionalized Worker, not the REST API – see below. |
 | [Containers](https://developers.cloudflare.com/containers/concepts/placement/#jurisdictional-constraints) | Where container instances run | Set under `constraints` in the Wrangler config, optionally with `regions` that must fit the jurisdiction. The controlling Durable Object is placed separately, so restrict its namespace too if its state is in scope. |
 | [Basin](https://blog.cloudflare.com/cloudflare-basin/) | – | Jurisdiction support for Basin Catalog is announced as in the works. |
@@ -717,36 +710,22 @@ None of this is unique to Cloudflare; every cloud draws the same line. The diffe
 ## Getting Started Checklist
 
 1. **Pick the entry point**: a new full-stack app, or a Worker in front of an existing one.
-2. **Prototype the hard part first.** The book's advice: “try Cloudflare early and look for reasons it will not fit”.
+2. **Prototype the hard part first.** The book's advice: _"try Cloudflare early and look for reasons it will not fit"_.
 3. **Choose storage** with the [storage options guide](https://developers.cloudflare.com/workers/platform/storage-options/) and check the [limits](https://developers.cloudflare.com/workers/platform/limits/) your design depends on. Set any jurisdiction at creation – it cannot be added later.
 4. **Decide where each part runs**: near the user, next to the data with [Placement](https://developers.cloudflare.com/workers/configuration/placement/), or behind [Workers Cache](https://developers.cloudflare.com/workers/cache/).
 5. **Model the cost** against your current platform with real traffic numbers – wall-clock vs. CPU time, egress and front-door fees included.
 6. **Set up your agent** with [Agent Setup](https://developers.cloudflare.com/agent-setup/), [`cf`](https://developers.cloudflare.com/cf/) and the [best practices](https://developers.cloudflare.com/workers/best-practices/workers-best-practices/).
-7. **Add guardrails on day one**: a `cpu_ms` limit, the Rate Limiting binding, a budget alert, Logs and Traces, the WAF and Access rules you need, and gradual deployments.
+7. **Add guardrails on day one**: a `cpu_ms` limit, the Rate Limiting binding, a spending limit and budget alert, Logs and Traces, the WAF and Access rules you need, and gradual deployments.
 8. **Automate delivery** with [Workers Builds or GitHub/GitLab CI](https://developers.cloudflare.com/workers/ci-cd/), and [infrastructure as code](https://developers.cloudflare.com/workers/platform/infrastructure-as-code/) with Terraform, Pulumi or the API SDKs.
-9. **Startups**: [Cloudflare for Startups](https://www.cloudflare.com/startups/) offers up to $350,000 in credits, depending on stage.
+9. **Startups**: [Cloudflare for Startups](https://www.cloudflare.com/startups/) offers up to $350,000 in credits, depending on stage, and program members can now [create PlanetScale Postgres or MySQL databases through Hyperdrive](https://developers.cloudflare.com/changelog/post/2026-11-18-hyperdrive-planetscale-startup-program/) with usage billed against those credits, up to a per-tier limit.
 
 ---
 
-## A Shoutout: Architecting on Cloudflare
+## A Shoutout: _Architecting on Cloudflare_
 
 [**Architecting on Cloudflare**](https://architectingoncloudflare.com/) by Jamie Lord is the most complete independent resource on the Developer Platform I know of. Its 28 chapters cover compute, state, storage, the AI stack, cost, operations and multi-tenant design, with the limits right next to the benefits. Start with the [platform model](https://architectingoncloudflare.com/chapter-01), the [strategic assessment](https://architectingoncloudflare.com/chapter-02), [Workers](https://architectingoncloudflare.com/chapter-03) and [full-stack applications](https://architectingoncloudflare.com/chapter-04); then read [security and compliance](https://architectingoncloudflare.com/chapter-22), [when not to use Cloudflare](https://architectingoncloudflare.com/chapter-26) and the [migration playbooks](https://architectingoncloudflare.com/chapter-27). If you are about to build or migrate something real, read it first.
 
 ---
-
-## Further Reading
-
-- [How Workers works](https://developers.cloudflare.com/workers/reference/how-workers-works/), the [security model](https://developers.cloudflare.com/workers/reference/security-model/) and [how Workers for Platforms works](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/how-workers-for-platforms-works/)
-- [Languages](https://developers.cloudflare.com/workers/languages/), [Runtime APIs](https://developers.cloudflare.com/workers/runtime-apis/), [Bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/), [Protocols](https://developers.cloudflare.com/workers/reference/protocols/) and [how the cache works](https://developers.cloudflare.com/workers/reference/how-the-cache-works/)
-- [Limits](https://developers.cloudflare.com/workers/platform/limits/), [Pricing](https://developers.cloudflare.com/workers/platform/pricing/), [Rates](https://www.cloudflare.com/rates/) and [Storage options](https://developers.cloudflare.com/workers/platform/storage-options/)
-- Placement and caching: [Placement](https://developers.cloudflare.com/workers/configuration/placement/), [Containers placement](https://developers.cloudflare.com/containers/concepts/placement/), [Workers Cache](https://developers.cloudflare.com/workers/cache/), and the announcements for [Smart Placement](https://blog.cloudflare.com/announcing-workers-smart-placement/) and [Workers Cache](https://blog.cloudflare.com/workers-cache/)
-- Data location and jurisdictions: [D1](https://developers.cloudflare.com/d1/configuration/data-location/), [Durable Objects](https://developers.cloudflare.com/durable-objects/reference/data-location/), [R2](https://developers.cloudflare.com/r2/reference/data-location/), [Workers KV](https://developers.cloudflare.com/kv/reference/data-location/), [Queues](https://developers.cloudflare.com/queues/configuration/data-location/), [Artifacts](https://developers.cloudflare.com/artifacts/guides/data-localization/) and the [Data Localization Suite](https://developers.cloudflare.com/data-localization/)
-- Billing: [Usage-based billing](https://developers.cloudflare.com/billing/understand/usage-based-billing/), [How charges accrue](https://developers.cloudflare.com/billing/understand/how-charges-accrue/), [Billable usage](https://developers.cloudflare.com/billing/manage/billable-usage/), [Budget alerts](https://developers.cloudflare.com/billing/manage/budget-alerts/), [Threshold billing](https://developers.cloudflare.com/billing/threshold-billing/) and the [Billable Usage API](https://blog.cloudflare.com/billable-usage-api/)
-- Hyperscaler list prices: [AWS pricing](https://aws.amazon.com/pricing/), [AWS Lambda](https://aws.amazon.com/lambda/pricing/), [Amazon API Gateway](https://aws.amazon.com/api-gateway/pricing/), [Amazon VPC](https://aws.amazon.com/vpc/pricing/), [AWS Pricing Calculator](https://calculator.aws/#/); [Google Cloud pricing](https://cloud.google.com/pricing), [Cloud Run](https://cloud.google.com/run/pricing), [network pricing](https://cloud.google.com/vpc/network-pricing), [Google Cloud Pricing Calculator](https://cloud.google.com/products/calculator)
-- [Infrastructure as Code](https://developers.cloudflare.com/workers/platform/infrastructure-as-code/), [CI/CD](https://developers.cloudflare.com/workers/ci-cd/) and [Workers best practices](https://developers.cloudflare.com/workers/best-practices/workers-best-practices/)
-- Reference architectures: [Full-stack application](https://developers.cloudflare.com/reference-architecture/diagrams/serverless/fullstack-application/), [Serverless global APIs](https://developers.cloudflare.com/reference-architecture/diagrams/serverless/serverless-global-apis/), [Programmable platforms](https://developers.cloudflare.com/reference-architecture/diagrams/serverless/programmable-platforms/), [A/B testing](https://developers.cloudflare.com/reference-architecture/diagrams/serverless/a-b-testing-using-workers/)
-- [Cloudflare Workers product page](https://www.cloudflare.com/products/workers/)
-- AI-era application security: [Adaptive application security for the AI era](https://blog.cloudflare.com/ai-era-framework/) and [testing the WAF with frontier AI models](https://blog.cloudflare.com/adaptive-ai-waf-testing/)
 
 ## Security and Performance Matter Too!
 
