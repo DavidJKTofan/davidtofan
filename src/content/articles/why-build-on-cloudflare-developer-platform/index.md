@@ -27,7 +27,7 @@ This post is for startups and product teams that want to move fast – whether y
 | Multi-region deployment and failover | Every Worker runs everywhere. [Placement](https://developers.cloudflare.com/workers/configuration/placement/) moves it next to a distant backend when that is faster. |
 | NAT gateways, origin firewalls and security groups | Workers have outbound Internet access, and a new app has no origin to expose. Existing private services stay private behind [Workers VPC](https://developers.cloudflare.com/workers-vpc/) and an outbound-only [Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/). |
 | A separate DDoS, WAF and bot vendor | Same network. DDoS mitigation is automatic; bot, WAF and rate limiting rules are a simple configuration – see [below](#automatic-vs-what-you-turn-on). |
-| Credentials in `.env` files and vaults | [Bindings](#bindings-capabilities-instead-of-credentials) instead of keys; secrets via `wrangler secret put` or [Secrets Store](https://developers.cloudflare.com/secrets-store/). |
+| Credentials in `.env` files and vaults | [Bindings](#bindings-capabilities-instead-of-credentials) instead of keys; secrets via `cf workers secrets update` (`wrangler secret put` in Wrangler) or [Secrets Store](https://developers.cloudflare.com/secrets-store/). |
 | Cron boxes, job runners, brokers, log shippers | [Event Subscriptions](https://developers.cloudflare.com/workers/ci-cd/builds/event-subscriptions/), [Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/), [Queues](https://developers.cloudflare.com/queues/), [Workflows](https://developers.cloudflare.com/workflows/), [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) and [Logpush](https://developers.cloudflare.com/logs/logpush/). |
 | Blue/green deployment tooling | [Gradual deployments](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/) and [rollbacks](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) to any of the last 100 versions. |
 
@@ -155,11 +155,11 @@ A startup's API serves **30 million requests a month**. Each request validates a
 | **MONTHLY, LIST PRICE** | **AWS LAMBDA + API GATEWAY** | **GOOGLE CLOUD RUN** | **CLOUDFLARE WORKERS** |
 | --- | --- | --- | --- |
 | Requests | $5.80 | $11.20 | $6.00 |
-| Compute | $68.33 | $59 – $222 | $5.40 |
+| Compute | $68.33 | $61 – $222 | $5.40 |
 | HTTPS front door | $30.00 | Included | Included |
 | Internet egress | $45.00 | $66.94 | $0.00 |
 | Platform subscription | – | – | $5.00 |
-| **Total** | **≈ $149** | **≈ $137 – $300** | **≈ $16** |
+| **Total** | **≈ $149** | **≈ $139 – $300** | **≈ $16** |
 | **Served from** | 1 region | 1 region | 330+ cities |
 
 <details>
@@ -167,14 +167,14 @@ A startup's API serves **30 million requests a month**. Each request validates a
 
 - **Workers**: $5 base + (30M − 10M) × $0.30/M = $6.00 + (300M CPU-ms − 30M) × $0.02/M = $5.40.
 - **Lambda**: (30M − 1M) × $0.20/M = $5.80 requests; 30M × 0.3 s × 0.5 GB = 4.5M GB-s, minus 400,000 free = 4.1M × $0.0000166667 = $68.33 (Arm: $54.67); API Gateway 30M × $1.00/M = $30.00; egress (600 − 100 free) GB × $0.09 = $45.00.
-- **Cloud Run**: (30M − 2M) × $0.40/M = $11.20 requests; egress ≈ 558 GiB × $0.12 = $66.94. Compute depends on how many requests share an instance: with no overlap, 9M vCPU-s and 4.5M GiB-s (minus free tier) cost $222; with this traffic (about 3.4 requests in flight on average) packed onto one always-busy instance, it falls to about $59.
+- **Cloud Run**: (30M − 2M) × $0.40/M = $11.20 requests; 600 GB is about 559 GiB, so egress is (559 − 1 free) GiB × $0.12 = $66.94. Compute depends on how many requests share an instance. With no overlap, that's 9M vCPU-s and 4.5M GiB-s; after the free tier, ($0.000024 × 8.82M) + ($0.0000025 × 4.14M) = $211.68 + $10.35 ≈ $222. This traffic averages about 3.4 requests in flight. Packed onto one instance that is busy for all 730 hours of the month, it is 2.63M vCPU-s and 1.31M GiB-s, which comes to $58.75 + $2.39 ≈ $61. `us-east1` is a Tier 1 region, so its prices match `us-central1`, which Cloud Run bases its free tier on.
 - Not included on any platform: the database, logs and monitoring, taxes, new-account credits, and commitment discounts (Savings Plans, committed use discounts).
 
 </details>
 
 What moves the result:
 
-- **Waiting time.** If the third-party call were an LLM taking 3 seconds, Lambda's compute line alone would grow to about **$743**, while the Workers line would not change. Cloud Run's concurrency softens this, because waiting requests can share an instance.
+- **Waiting time.** If an LLM call stretched each request to 3 seconds, Lambda's compute line alone would grow to about **$743**, while the Workers line would not change. Cloud Run's concurrency softens this, because waiting requests can share an instance.
 - **Global users.** All hyperscaler figures above are for **one region**. Serving users worldwide at low latency means deploying to more regions, replicating data and adding global routing – more line items and more operational work. On Workers, it is the default.
 - **VPCs.** Lambda functions inside a VPC that call the Internet need a [NAT gateway](https://aws.amazon.com/vpc/pricing/): $0.045 per hour per Availability Zone (about $33 per month each) plus $0.045 per GB processed, before the first request.
 - **Where hyperscalers win.** Compute-heavy, steady workloads, large memory footprints, and existing commitments or credits can tip the balance the other way.
@@ -195,21 +195,25 @@ Usage-based billing only feels safe if you can see it. For Pay-as-you-go (self-s
 | [Threshold billing](https://developers.cloudflare.com/billing/threshold-billing/) | Not an alert, but worth knowing: once combined usage charges reach a Cloudflare-set threshold, a mid-cycle invoice is charged, once per account, and never double-billed. |
 
 ```bash
-# Requires an API token with Billing Read permission
-curl "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/billable-usage?from=2026-10-01&to=2026-10-31" \
+# Billable usage for the current billing period (needs Billing Read)
+cf billing usage get-v1
+
+# The same through the REST API
+curl "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT_ID/billable-usage" \
   -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN"
 ```
 
 Spending limits work from the dashboard, the API or `cf`:
 
 ```bash
-# Pause Workers when this billing period's Workers spend reaches $100
-cf billing spend-policies create --body '{"name":"Workers cap","product_id":"workers","enabled":true,"threshold_cents":10000,"action":"usage_block","notification_email":"me@example.com"}'
+# Block Workers usage once this billing period's Workers spend reaches $100
+cf billing spend-policies create --name "Workers cap" --product-id workers \
+  --action usage_block --threshold-cents 10000 --enabled
 ```
 
 These are self-serve (pay-as-you-go) features today; [Spend Management](https://blog.cloudflare.com/spend-management/) covers Workers and Durable Objects first, with more products to follow. For the Billable Usage API, Cloudflare says an equivalent for Enterprise contracts is in the works. Enterprise accounts and startup program participants are normally not subject to threshold billing.
 
-> **Alerts inform; limits stop.** Budget alerts never pause anything; a spending limit does. Once it triggers, new paid invocations – including Cron Triggers and Queue consumers – are rejected until you raise the limit or the next billing period starts. Enforcement runs on usage data that is up to about 10 minutes old, so keep a [`limits.cpu_ms`](https://developers.cloudflare.com/workers/platform/limits/#cpu-time) cap per Worker and the [Rate Limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) as the first line against runaway code and denial-of-wallet attacks. For AI calls, [AI Gateway policies](https://developers.cloudflare.com/ai-gateway/features/policies/) cap spend per user, team or model. Also remember that Workers run [before the zone cache](https://developers.cloudflare.com/workers/reference/how-the-cache-works/), so a request that invokes a Worker is billed even when the Worker's own `fetch()` is answered from cache. [Workers Cache](#close-to-your-users-and-to-your-database), which sits in front of the Worker, bills every request at the request rate but skips CPU time on hits. The book's [chapter on cost modelling](https://architectingoncloudflare.com/chapter-20) goes deeper.
+> **Alerts inform; limits stop.** Budget alerts never pause anything; a spending limit does. Once it triggers, new paid invocations – including Cron Triggers and Queue consumers – are rejected until you raise the limit or the next billing period starts. Enforcement runs on usage data that is up to about 10 minutes old, so keep a [CPU time limit](https://developers.cloudflare.com/workers/platform/limits/#cpu-time) per Worker (`limits.cpuMs` in `cloudflare.config.ts`) and the [Rate Limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) as the first line against runaway code and denial-of-wallet attacks. For AI calls, [AI Gateway policies](https://developers.cloudflare.com/ai-gateway/features/policies/) cap spend per user, team or model. Also remember that Workers run [before the zone cache](https://developers.cloudflare.com/workers/reference/how-the-cache-works/), so a request that invokes a Worker is billed even when the Worker's own `fetch()` is answered from cache. [Workers Cache](#close-to-your-users-and-to-your-database), which sits in front of the Worker, bills every request at the request rate but skips CPU time on hits. The book's [chapter on cost modelling](https://architectingoncloudflare.com/chapter-20) goes deeper.
 
 ---
 
@@ -238,13 +242,23 @@ That separates you from other Cloudflare customers. It does not isolate *your* t
 
 A [binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/) is, in Cloudflare's words, _"a permission and an API in one piece"_. Declare it in config, and the resource appears on `env` – no access keys or connection strings in the code to leak.
 
-```jsonc
-// wrangler.jsonc (excerpt)
-{
-  "r2_buckets": [{ "binding": "UPLOADS", "bucket_name": "user-uploads" }],
-  "d1_databases": [{ "binding": "DB", "database_name": "app", "database_id": "<DATABASE_ID>" }],
-  "send_email": [{ "name": "EMAIL" }]
-}
+```ts
+// cloudflare.config.ts
+import { bindings, defineConfig } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+export default defineConfig({
+  worker: {
+    name: "uploads-api",
+    entrypoint,
+    compatibilityDate: "2026-12-01",
+    env: {
+      UPLOADS: bindings.r2({ name: "user-uploads" }),
+      DB: bindings.d1({ name: "app" }),
+      EMAIL: bindings.sendEmail(),
+    },
+  },
+});
 ```
 
 ```ts
@@ -259,7 +273,7 @@ export default {
 } satisfies ExportedHandler<Env>;
 ```
 
-`wrangler types` generates `Env` from the config, so your editor and your coding agent know exactly which resources exist. The [storage options guide](https://developers.cloudflare.com/workers/platform/storage-options/) helps you choose between them.
+`cf dev` and `cf build` generate `Env` from the config into `.cloudflare/types/` (or run `cf workers types`), so your editor and your coding agent know exactly which resources exist. `cf deploy` can also create missing resources for bindings that leave out resource identifiers. In a Wrangler project, the same bindings live in `wrangler.jsonc` and `wrangler types` generates `Env`. Run `cf migrate` to convert it before you use `cf dev` or `cf deploy`. The [storage options guide](https://developers.cloudflare.com/workers/platform/storage-options/) helps you choose between them.
 
 | **YOU NEED** | **BINDING** |
 | --- | --- |
@@ -304,12 +318,12 @@ If your *customers* run *their* code, [Workers for Platforms](https://developers
 
 A common objection to edge compute is that _"the edge is far from your database"_. It is half right: a Worker that runs next to the user and then makes five sequential queries to a database in one cloud region pays the long round trip five times. But the network that puts Cloudflare [within about 50 ms of roughly 95% of Internet users](https://blog.cloudflare.com/tricky-internet-measurement/#visualization-and-representation) also [sits](https://cdncloudmap.com/) close to every major cloud region – the point Cloudflare made when it [launched Smart Placement](https://blog.cloudflare.com/announcing-workers-smart-placement/). Being close to your users means being close to your backends too. You decide, per Worker, which one matters.
 
-| **OPTION** | **USE IT WHEN** | **CONFIGURATION** |
+| **OPTION** | **USE IT WHEN** | **CONFIGURATION** (`worker` in `cloudflare.config.ts`) |
 | --- | --- | --- |
 | Default | The work needs only the request, a cache or globally replicated data: authentication, redirects, personalization, cached reads | None |
-| [Smart Placement](https://developers.cloudflare.com/workers/configuration/placement/) | The Worker calls several back ends, or you do not know where they are | `"placement": { "mode": "smart" }` |
-| Placement hint: cloud region | One back end in a known AWS, Google Cloud or Azure region | `"placement": { "region": "aws:us-east-1" }` |
-| Placement hint: host (experimental) | One back end outside the big clouds | `"placement": { "host": "db.example.com:5432" }`, or `hostname` for an HTTP API |
+| [Smart Placement](https://developers.cloudflare.com/workers/configuration/placement/) | The Worker calls several back ends, or you do not know where they are | `placement: { mode: "smart" }` |
+| Placement hint: cloud region | One back end in a known AWS, Google Cloud or Azure region | `placement: { region: "aws:us-east-1" }` |
+| Placement hint: host (experimental) | One back end outside the big clouds | `placement: { host: "db.example.com:5432" }`, or `hostname` for an HTTP API |
 
 Cloudflare's docs put the gain at 20–30 ms per query from a distant region down to 1–3 ms when placed nearby, and that saving compounds with every sequential query.
 
@@ -613,7 +627,7 @@ _"No infrastructure to manage"_ does not mean _"nothing to own"_. Like every clo
 | Attestations for its infrastructure, such as [SOC 2, ISO, PCI DSS, FedRAMP and C5](https://developers.cloudflare.com/reference-architecture/architectures/security/) | Whether your application, processes and data flows meet the same standards |
 | Account controls: [roles](https://developers.cloudflare.com/fundamentals/manage-members/roles/), [scoped API tokens](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/), [audit logs](https://developers.cloudflare.com/fundamentals/account/account-security/audit-logs/) | Every API token and credential you create or issue: least-privilege scope, where it is stored, who or what holds it (people, CI, agents, your own tenants), expiry, rotation and revocation – plus member roles and reviewing changes |
 
-**Platform isolation protects you from other Cloudflare customers, not from yourself.** In the book's words, the isolate model "protects you from other customers' code, not from your own mistakes". It says nothing about the boundaries *between your own tenants* – those exist only if your architecture and code create them. Your code runs with every binding and token you give it, so these remain yours to prevent:
+**Platform isolation protects you from other Cloudflare customers, not from yourself.** In the book's words, the isolate model _"protects you from other customers' code, not from your own mistakes"_. It says nothing about the boundaries *between your own tenants* – those exist only if your architecture and code create them. Your code runs with every binding and token you give it, so these remain yours to prevent:
 
 - A missing tenant check, or a cache key without the tenant or user in it, letting one of your tenants read another's data.
 - On [Workers for Platforms](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/how-workers-for-platforms-works/), a customer's Worker given bindings or outbound access it should not have – the platform enforces the limits you configure, not the ones you forgot.
@@ -624,7 +638,7 @@ _"No infrastructure to manage"_ does not mean _"nothing to own"_. Like every clo
 - Overly permissive CORS headers.
 - Request-specific data kept in global variables – one isolate serves many requests, and globals are not reset between them.
 
-**Certification is not compliance.** Cloudflare's [compliance resources](https://www.cloudflare.com/trust-hub/compliance-resources/) – Super Administrators can [download the reports](https://developers.cloudflare.com/fundamentals/reference/policies-compliances/compliance-docs/) from the dashboard – prove that its infrastructure meets those standards. Your architecture decides whether your *use* of that infrastructure does. Or, as the book's [security and compliance chapter](https://architectingoncloudflare.com/chapter-22) puts it: "The platform is eligible; you make it compliant." In practice:
+**Certification is not compliance.** Cloudflare's [compliance resources](https://www.cloudflare.com/trust-hub/compliance-resources/) – Super Administrators can [download the reports](https://developers.cloudflare.com/fundamentals/reference/policies-compliances/compliance-docs/) from the dashboard – prove that its infrastructure meets those standards. Your architecture decides whether your *use* of that infrastructure does. Or, as the book's [security and compliance chapter](https://architectingoncloudflare.com/chapter-22) puts it: _"The platform is eligible; you make it compliant"._ In practice:
 
 - **Access control and audit logging are yours.** Decide who can deploy and who can read which data, and keep an application-level record of who did what. Cloudflare's audit logs record changes to your *account configuration*, not actions inside your application.
 - **GDPR means designing for deletion.** A user's data can end up in D1, KV, R2, Durable Objects, logs and backups – erasure and access requests have to reach all of them.
@@ -643,9 +657,9 @@ Start with the stores. D1, Durable Objects, R2, Workers KV, Queues and Workflows
 | [R2](https://developers.cloudflare.com/r2/reference/data-location/#jurisdictional-restrictions) | Where objects are stored and processed | Enterprise customers request `fedramp` through their account team. Logpush's native R2 destination cannot write to a jurisdictional bucket; use its S3-compatible endpoint instead. |
 | [Workers KV](https://developers.cloudflare.com/kv/reference/data-location/) | Where the namespace's data is durably stored | Values can still be **cached outside** the jurisdiction on Cloudflare's network. |
 | [Queues](https://developers.cloudflare.com/queues/configuration/data-location/) | Where messages are stored and processed | A dead letter queue must use the same jurisdiction as its source queue. |
-| [Workflows](https://developers.cloudflare.com/workflows/reference/data-location/) | Where instances run and store data | Set on the `workflows` binding; Wrangler stops a deploy if an existing Workflow has a different jurisdiction. |
+| [Workflows](https://developers.cloudflare.com/workflows/reference/data-location/) | Where instances run and store data | Set with `jurisdiction` on `exports.workflow()` in `cloudflare.config.ts` (the `workflows` entry in Wrangler) when the Workflow is created; it cannot be changed afterwards. |
 | [Artifacts](https://developers.cloudflare.com/artifacts/guides/data-localization/) | Where repo data is stored and processed | Set per namespace and applied to every repo in it. Reach it through a regionalized Worker, not the REST API – see below. |
-| [Containers](https://developers.cloudflare.com/containers/concepts/placement/#jurisdictional-constraints) | Where container instances run | Set under `constraints` in the Wrangler config, optionally with `regions` that must fit the jurisdiction. The controlling Durable Object is placed separately, so restrict its namespace too if its state is in scope. |
+| [Containers](https://developers.cloudflare.com/containers/concepts/placement/#jurisdictional-constraints) | Where container instances run | Set under `constraints` in the container's config (`defineContainer()` with `cf`, `containers` with Wrangler), optionally with `regions` that must fit the jurisdiction. The controlling Durable Object is placed separately, so restrict its namespace too if its state is in scope. |
 | [Basin](https://blog.cloudflare.com/cloudflare-basin/) | – | Jurisdiction support for Basin Catalog is announced as in the works. |
 
 > **Pin the request path, not just the data.** [Regional Services](https://developers.cloudflare.com/data-localization/limitations/#regional-services) operates on *your* hostnames' IPs, and for Workers it applies only to a [Custom Domain](https://developers.cloudflare.com/data-localization/how-to/workers/). Requests to Cloudflare-owned hostnames – the REST API at `api.cloudflare.com`, an Artifacts repo's default Git remote on `artifacts.cloudflare.net`, or your `*.workers.dev` subdomain – are not covered by it and are processed wherever they arrive. If regional processing matters, do not manage Artifacts (or any jurisdiction-restricted store) through the Cloudflare API from your application. Put a Worker on a Custom Domain with Regional Services in front of it and use the [Artifacts binding](https://developers.cloudflare.com/artifacts/api/workers-binding/): Regional Services keeps TLS termination and the Worker's execution in the region, and the namespace jurisdiction keeps Artifacts' storage and processing there.
@@ -666,7 +680,7 @@ Start with the stores. D1, Durable Objects, R2, Workers KV, Queues and Workflows
 <text x="241" y="115" text-anchor="middle" class="dp-s">Regional Services: eu</text>
 <rect x="350" y="78" width="186" height="48" rx="6" class="dp-cf"/>
 <text x="443" y="98" text-anchor="middle" class="dp-t">Worker + binding</text>
-<text x="443" y="115" text-anchor="middle" class="dp-s">TLS and code in the EU</text>
+<text x="443" y="115" text-anchor="middle" class="dp-s">TLS and processing in the EU</text>
 <rect x="572" y="78" width="182" height="48" rx="6" class="dp-cf"/>
 <text x="663" y="98" text-anchor="middle" class="dp-t">Artifacts · D1 · R2</text>
 <text x="663" y="115" text-anchor="middle" class="dp-s">jurisdiction: eu</text>
@@ -714,8 +728,8 @@ None of this is unique to Cloudflare; every cloud draws the same line. The diffe
 3. **Choose storage** with the [storage options guide](https://developers.cloudflare.com/workers/platform/storage-options/) and check the [limits](https://developers.cloudflare.com/workers/platform/limits/) your design depends on. Set any jurisdiction at creation – it cannot be added later.
 4. **Decide where each part runs**: near the user, next to the data with [Placement](https://developers.cloudflare.com/workers/configuration/placement/), or behind [Workers Cache](https://developers.cloudflare.com/workers/cache/).
 5. **Model the cost** against your current platform with real traffic numbers – wall-clock vs. CPU time, egress and front-door fees included.
-6. **Set up your agent** with [Agent Setup](https://developers.cloudflare.com/agent-setup/), [`cf`](https://developers.cloudflare.com/cf/) and the [best practices](https://developers.cloudflare.com/workers/best-practices/workers-best-practices/).
-7. **Add guardrails on day one**: a `cpu_ms` limit, the Rate Limiting binding, a spending limit and budget alert, Logs and Traces, the WAF and Access rules you need, and gradual deployments.
+6. **Set up your CLI and agent**: [`cf`](https://developers.cloudflare.com/cf/) (`cf init` for a new project, `cf migrate` for a Wrangler one), [Agent Setup](https://developers.cloudflare.com/agent-setup/) and the [best practices](https://developers.cloudflare.com/workers/best-practices/workers-best-practices/).
+7. **Add guardrails on day one**: a CPU time limit (`limits.cpuMs`), the Rate Limiting binding, a spending limit and budget alert, Logs and Traces, the WAF and Access rules you need, and gradual deployments.
 8. **Automate delivery** with [Workers Builds or GitHub/GitLab CI](https://developers.cloudflare.com/workers/ci-cd/), and [infrastructure as code](https://developers.cloudflare.com/workers/platform/infrastructure-as-code/) with Terraform, Pulumi or the API SDKs.
 9. **Startups**: [Cloudflare for Startups](https://www.cloudflare.com/startups/) offers up to $350,000 in credits, depending on stage, and program members can now [create PlanetScale Postgres or MySQL databases through Hyperdrive](https://developers.cloudflare.com/changelog/post/2026-11-18-hyperdrive-planetscale-startup-program/) with usage billed against those credits, up to a per-tier limit.
 

@@ -71,6 +71,7 @@ Cloudforce One's [Modern Security Model](https://blog.cloudflare.com/adapting-to
 - **A "hydra effect".** The original ARTEX repository was taken down on October 8, but its code lives on in more than 12,000 repositories and several hundred unique forks.
 - **Fast growth.** Daily requests from AI pentest tools grew about 30x after October 1. As of November 12, ARTEX and its forks made up more than 60% of known orchestrators.
 - **Mundane entry points.** In the incidents Cloudforce One responded to, attackers got in through static, non-expiring CI/CD tokens and an account-level API token without IP restrictions. Once inside, they deployed their own Worker scripts named `artex-*`.
+- **Data leaves with ordinary tools.** For incident responders hunting ARTEX, Cloudforce One [suggests](https://x.com/Cloudforce_One/status/2129313199094972602) also looking for outbound requests with `boto` (the AWS SDK for Python) and `rclone` user agents. Both tools copy data to cloud storage, so these requests leave your servers instead of arriving at your zone. See [Watch Outbound Traffic Too](#watch-outbound-traffic-too).
 
 [CISA](https://www.cisa.gov/news-events/alerts/2026/11/30/defending-against-malicious-use-agentic-offensive-frameworks) reaches the same conclusion: AOFs increase the speed and scale of intrusions, not the set of techniques. Its "Actions to Take" have three parts: reduce exposure, improve detection of automated intrusions, and rehearse incident response.
 
@@ -84,6 +85,7 @@ Cloudforce One's [Modern Security Model](https://blog.cloudflare.com/adapting-to
 | Password spraying and brute force | Credential hygiene decides the outcome | Leaked credentials detection, rate limiting, Turnstile, origin-side resets |
 | Hunt for `.env` files, keys and tokens | Anything exposed will be found and used | Sensitive-path rules, response rules, scoped and expiring API tokens |
 | Move laterally after a foothold | Broad network access turns one bug into a breach | Access, the identity-gated edge, Tunnel, Gateway |
+| Copy data out with `boto` and `rclone` | Inbound rules never see it, because the requests leave your network | Gateway egress policies and HTTP logs |
 | Default user agents `artex-enrich/*` and `norma/*` | Useful for hunting today, trivial to change | Hunt on them, but don't build your defense on them |
 
 Microsoft sums up the defense in three parts: reduce internet-facing exposure, secure credentials and secrets, and limit lateral movement paths. The rest of this article maps that to Cloudflare, layer by layer.
@@ -435,6 +437,16 @@ ARTEX's later stages target the organization behind the application: credential 
 - **Find exposed data and secrets.** [DLP](https://developers.cloudflare.com/cloudflare-one/data-loss-prevention/) inspects traffic for sensitive data. [CASB](https://developers.cloudflare.com/cloudflare-one/integrations/cloud-and-saas/) finds misconfigured and unsanctioned SaaS applications.
 
 For a broader introduction, see [Cloudflare Zero Trust](/articles/cloudflare-for-teams/).
+
+### Watch Outbound Traffic Too
+
+Every edge control in this article inspects traffic that arrives at your zone. Response custom rules are no exception: they inspect your origin's response to an inbound request. When a compromised server or CI runner copies your data to someone else's storage with `rclone` or `boto`, the request goes from your network straight to that storage. It never reaches your zone's WAF, so hunt for it in egress logs:
+
+- **Send server traffic through Gateway.** Servers can run the [Cloudflare One Client in headless mode](https://developers.cloudflare.com/cloudflare-one/tutorials/deploy-client-headless-linux/). Hosts that can't run the client can egress through a [Cloudflare Mesh](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-mesh/) node (beta, formerly WARP Connector).
+- **Hunt in the HTTP logs.** [Gateway HTTP logs](https://developers.cloudflare.com/cloudflare-one/insights/logs/dashboard-logs/gateway-logs/) record the user agent of each request, and [Logpush](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/account/gateway_http/) sends them to your SIEM. Look for user agents that contain `rclone`, `Boto3` or `Botocore` on hosts with no reason to use those tools.
+- **Keep inspection exceptions narrow.** Gateway sees headers only on traffic it [decrypts](https://developers.cloudflare.com/cloudflare-one/traffic-controls/http-policies/tls-decryption/). Tools such as Boto3 use their own certificate store and fail on decrypted traffic. A common fix is a Do Not Inspect policy for `*.amazonaws.com`, which hides exactly the requests you are hunting. Where a host legitimately needs the tool, [add the certificate to the tool](https://developers.cloudflare.com/cloudflare-one/team-and-resources/devices/user-side-certificates/manual-deployment/) instead.
+- **Block by destination, not by user agent.** Both tools let the operator change the user agent. Egress policies that allow only the destinations each server needs stop the upload either way.
+- **Check your cloud audit logs.** Cloud providers usually record the user agent of API calls, including storage access when you log it. That shows stolen access keys being used from `boto` or `rclone`.
 
 ---
 
@@ -1119,7 +1131,7 @@ Do not create API tokens, deploy anything or change any rule until I approve a w
 | Switch the WAF to prevention mode after tuning | Microsoft | Managed rules, WAF Attack Score and signatures in Block after a Log phase |
 | Least privilege for public-facing appliances and service principals | CISA | Scoped, expiring, IP-filtered API tokens; Access service tokens |
 | Segment networks; limit lateral movement | CISA, Microsoft | Per-application Access instead of VPN; device posture checks |
-| Restrict outbound connections from servers | Microsoft | Gateway egress policies |
+| Restrict outbound connections from servers | Microsoft | Gateway egress policies; Gateway HTTP logs to hunt for `boto` and `rclone` |
 | Honeypots, decoys and tarpits | Microsoft | Workers and Snippets that serve decoys and delays |
 | Monitor for high-volume bursts | CISA | Rate limiting by JA4 or session; Security Events alerts feeding the harness |
 | Centralize logs in a SIEM protected from tampering | CISA | Logpush with Transformers |
@@ -1157,6 +1169,7 @@ Do not create API tokens, deploy anything or change any rule until I approve a w
 - Put every admin panel and internal tool behind Access and a Tunnel.
 - Require phishing-resistant MFA.
 - Replace network-level VPN access with per-application access.
+- Route server and CI egress through Gateway. Hunt its HTTP logs for `rclone` and `boto` user agents, and keep Do Not Inspect exceptions narrow.
 
 **Harness**
 
