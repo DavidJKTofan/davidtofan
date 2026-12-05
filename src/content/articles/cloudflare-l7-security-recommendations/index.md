@@ -1021,6 +1021,8 @@ apply nothing until I approve.
 
 The guardrails and the disclaimer above apply to this workflow as well.
 
+To run this loop continuously, see [Defending Against Agentic AI Attacks with Cloudflare](/articles/defending-against-agentic-ai-attacks-cloudflare/#the-blue-team-harness-agentic-secops-on-cloudflare). It describes an evidence-grounded harness built on Workers, Workflows and Durable Objects that dry-runs every change, waits for a person to approve it, and rolls changes out in stages.
+
 ---
 
 ### **Turnstile**
