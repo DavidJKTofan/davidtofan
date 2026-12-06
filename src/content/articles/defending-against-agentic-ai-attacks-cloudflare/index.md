@@ -26,7 +26,7 @@ This guide covers both, for Security Engineers who run applications behind Cloud
 
 It deliberately doesn't repeat individual rule expressions. Those live in [General Application Security Recommendations](/articles/cloudflare-l7-security-recommendations/), and this article links to the relevant sections throughout.
 
-> **Using an AI agent?** Give it the _[Agentic SecOps Harness Build Spec](#build-it-with-your-agent)_. With it, the agent scaffolds the harness in your own Cloudflare account, step by step, and stays read-only until you approve a plan.
+> **Using an AI agent?** Point it at the open-source [reference implementation](https://github.com/DavidJKTofan/cf-ai-agentic-secops-harness), or give it the _[Agentic SecOps Harness Build Spec](#build-it-with-your-agent)_ to build your own. With the spec, the agent scaffolds the harness in your own Cloudflare account, step by step, and stays read-only until you approve a plan.
 
 ---
 
@@ -37,8 +37,8 @@ It deliberately doesn't repeat individual rule expressions. Those live in [Gener
 - **Combine edge signals.** Bot score, JA4, WAF Attack Score, [attack signatures](https://blog.cloudflare.com/attack-signature-detection/), leaked credentials and schema violations feed WAF custom, rate limiting, JWT, managed and response rules. [Snippets and Workers](https://developers.cloudflare.com/rules/snippets/when-to-use/) take over where rules end.
 - **Let the origin act.** Forward signals such as `Exposed-Credential-Check` via [Transform Rules](https://developers.cloudflare.com/rules/transform/), so the application can force a password reset or require step-up authentication.
 - **Gate internal tools by identity.** Admin panels belong behind [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/), so anonymous traffic never reaches their login page.
-- **Automate the defense, keep a human in charge.** A harness on Workers, Workflows and Durable Objects collects evidence and proposes narrow changes. The AI model sees only evidence, and only a separate broker Worker holds API tokens. Each change is dry-run and needs a signed approval before it deploys in Log mode.
-- **Start with the build spec.** The [companion build spec](#build-it-with-your-agent) lets your coding agent scaffold the harness in your own Cloudflare account.
+- **Automate the defense, keep a human in charge.** A harness on Workers, Workflows and Durable Objects collects evidence and proposes narrow changes. The AI model sees only evidence, and only a separate broker Worker holds API tokens. Each change is dry-run and needs a signed approval before it deploys in Log mode, which needs an Enterprise plan.
+- **Start from working code.** The [reference implementation](https://github.com/DavidJKTofan/cf-ai-agentic-secops-harness) is open source and ships report-only. The [companion build spec](#build-it-with-your-agent) lets your coding agent build your own.
 
 ---
 
@@ -319,7 +319,7 @@ Cloudflare evaluates every request against a set of [detections](https://develop
 | [AI Security for Apps](https://developers.cloudflare.com/waf/detections/ai-security-for-apps/) (formerly Firewall for AI) | `cf.llm.prompt.injection_score`, `cf.llm.prompt.pii_detected` | Protects your own LLM endpoints from prompt injection and PII leakage |
 | [Precursor](https://developers.cloudflare.com/cloudflare-challenges/precursor/) | Influences bot score and challenge clearance | Adds continuous client-side evidence for browser sessions |
 
-> **Signals are not verdicts.** Microsoft advises moving the WAF from detection to prevention mode after tuning. Start rules in Log mode, check [Security Analytics](https://developers.cloudflare.com/waf/analytics/security-analytics/), then switch to Block. [Rollout Approach and Choosing an Action](/articles/cloudflare-l7-security-recommendations/#rollout-approach-and-choosing-an-action) describes how.
+> **Signals are not verdicts.** Microsoft advises moving the WAF from detection to prevention mode after tuning. On Enterprise plans, start rules in Log mode, check [Security Analytics](https://developers.cloudflare.com/waf/analytics/security-analytics/), then switch to Block. The [Log action](https://developers.cloudflare.com/ruleset-engine/rules-language/actions/) isn't available on other plans: there, filter Security Analytics by the rule's conditions to see what it would match, and start with a narrow expression. [Rollout Approach and Choosing an Action](/articles/cloudflare-l7-security-recommendations/#rollout-approach-and-choosing-an-action) describes how.
 
 ### The Security Rules Toolbox
 
@@ -472,6 +472,8 @@ The harness is an ordinary application, not an autonomous agent. It is agentic w
 | Model (Workers AI or an external model, via AI Gateway) | Reads an evidence package and returns claims that cite evidence IDs | See a token, call a tool or an API, or change anything |
 | Person (security engineer) | Reviews the proposal and the exact API request, then approves Log, approves Block, rolls back or rejects | Approve a request other than the one they reviewed |
 
+> **Log needs an Enterprise plan.** Custom, rate limiting and managed rules can only use the [Log action](https://developers.cloudflare.com/ruleset-engine/rules-language/actions/) on Enterprise zones. On other plans, the harness still collects evidence and reports, and a person makes the change.
+
 ### Design Principles
 
 These come from Cloudflare's post, adapted for a team that manages its own zones:
@@ -592,480 +594,28 @@ The harness is split into three Workers by privilege. Only one of them can reach
 <figcaption style="text-align:center;font-size:0.85rem;opacity:0.65;margin-top:0.5rem;">Three Workers, split by privilege. The model is called in one step, sees evidence only and returns claims that code validates. Only the private broker holds API tokens, and it writes only with a signed human approval.</figcaption>
 </figure>
 
-| **COMPONENT** | **ROLE** | **SECRETS** |
-| --- | --- | --- |
-| Gateway [Worker](https://developers.cloudflare.com/workers/), public | Receives alerts by webhook, Zero Wire submissions and scheduled reviews. Serves the approval UI behind Access and reads the approver from [`ctx.access`](https://developers.cloudflare.com/workers/configuration/cloudflare-access/), never from a form field. Signs each decision | Webhook secret, approval signing key |
-| Orchestrator Worker, private | Runs each case as a [Workflow](https://developers.cloudflare.com/workflows/) instance: collect, analyze, validate, propose. Pauses for approvals with [`step.waitForEvent`](https://developers.cloudflare.com/workflows/build/events-and-parameters/) | None |
-| Broker Worker, private | The only path to the Cloudflare API. Exposes fixed read methods, a dry run and `apply()` over [RPC](https://developers.cloudflare.com/workers/runtime-apis/rpc/). Checks policy and approvals, and keeps one [Durable Object](https://developers.cloudflare.com/durable-objects/) lock per zone | Read token, write token, approval signing key |
-| [R2](https://developers.cloudflare.com/r2/) | Evidence packages and raw API responses, never overwritten | – |
-| [D1](https://developers.cloudflare.com/d1/) | Cases, the evidence index, prepared requests, approvals and the audit trail | – |
-| [AI Gateway](https://developers.cloudflare.com/ai-gateway/) and models | [Workers AI](https://developers.cloudflare.com/workers-ai/) through the `AI` binding, or external models, with logging, rate limiting and fallback | Keys for external providers, if any, [stored in AI Gateway](https://developers.cloudflare.com/ai-gateway/configuration/bring-your-own-keys/) |
-| Logs | [Logpush](https://developers.cloudflare.com/logs/logpush/) with [Transformers](https://developers.cloudflare.com/logs/logpush/transformers/) delivers them to R2 or your SIEM | – |
+The orchestrator and the broker have no routes or custom domains, and both turn off `workers.dev` and Preview URLs. Only the [service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/) of the other Workers can reach them.
 
-The orchestrator and the broker have no routes or custom domains, and both set `workers_dev` and `preview_urls` to `false`. They can only be reached through the [service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/) that the other Workers declare. Each Worker deploys, scales and is tested on its own.
+**Why the model never sees a secret.** A system prompt that says "never reveal the token" enforces nothing; the architecture has to. The Cloudflare API tokens are [secrets](https://developers.cloudflare.com/workers/configuration/secrets/) of the broker only, so the orchestrator, where every model call happens, has nothing to leak. One file calls the model, with no tools, no `fetch` and no MCP, and the prompt holds redacted evidence summaries, never `env`, headers or raw responses. Code parses the answer against a schema and checks every citation, so a successful prompt injection can only produce a wrong answer that validation drops. Every write needs an HMAC-signed approval that covers the exact API request the engineer reviewed, and the broker verifies it with [Web Crypto](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/) before it writes. The orchestrator never holds the signing key, so it can neither forge an approval nor change a request after it was approved.
 
-### Why the Model Never Sees a Secret
+> **What the split does not cover.** Anyone who can deploy the broker can change what it does. Treat deploy rights like production access: code review, a CI token scoped to these Workers, and alerts on Workers changes in the [audit logs](https://developers.cloudflare.com/fundamentals/account/account-security/audit-logs/).
 
-"The model never sees the tokens" is only worth something if the architecture enforces it. A system prompt that says "never reveal the token" enforces nothing. Five controls do:
+### How a Case Flows
 
-1. **The tokens live in another Worker.** Cloudflare API tokens are [secrets](https://developers.cloudflare.com/workers/configuration/secrets/) of the broker only. The orchestrator, where every model call happens, has no token binding, so its environment contains nothing to leak.
-2. **The model has no tools.** One file, `analyze/model.ts`, calls the model. It passes text in and gets JSON back, with no function calling, no `fetch` and no MCP. A successful prompt injection can only produce a wrong answer, and the validator rejects wrong answers.
-3. **Prompts contain evidence, nothing else.** `model.ts` receives evidence summaries, never `env`, request headers or session data. Collectors strip `Authorization` headers, cookies and JWTs before evidence is stored. AI Gateway can [log every prompt and response](https://developers.cloudflare.com/ai-gateway/observability/logging/), which helps with debugging and is one more reason a prompt must never contain a secret. [AI Gateway DLP](https://developers.cloudflare.com/ai-gateway/features/dlp/) can flag or block prompts that do.
-4. **The answer is data, not commands.** Code parses the output against a schema, checks every citation and allow-lists every classification. The model can suggest a rule template, but code decides whether it applies, validates the parameters and renders the expression.
-5. **Every write needs a human signature.** When an engineer decides, the gateway signs the decision with an HMAC. The signature covers the case, the proposal, the stage, the approver, an expiry and the SHA-256 hash of the exact API request the engineer reviewed. Before it writes, the broker verifies the signature with [Web Crypto](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/) and recomputes the hash. The orchestrator never holds the signing key, so it can neither forge an approval nor change a request after it was approved.
+1. **Intake.** A [Security Events alert](https://developers.cloudflare.com/waf/reference/alerts/) or Threat Events alert by [webhook](https://developers.cloudflare.com/notifications/get-started/configure-webhooks/), an analyst's Zero Wire submission, or a weekly [Cron Trigger](https://developers.cloudflare.com/workers/configuration/cron-triggers/) opens a case: one [Workflow](https://developers.cloudflare.com/workflows/) instance. Repeats of an open case fold into it.
+2. **Collect.** Deterministic collectors read security events and the traffic baseline from [GraphQL](https://developers.cloudflare.com/analytics/graphql-api/), the current rules from the [Rulesets API](https://developers.cloudflare.com/ruleset-engine/rulesets-api/), IP and ASN intelligence, and the Zero Wire briefing, all through the broker. Each item is redacted, stored once in R2 with its SHA-256, and marked `match`, `no_match`, `absence_supported` or `not_checked`.
+3. **Analyze and validate.** Specialist models (traffic, configuration, intelligence, exposure) return claims that cite evidence IDs. Code drops uncited claims and any absence claim that rests on unchecked evidence. If nothing survives, the case closes as "insufficient evidence". This is the only stage that calls a model.
+4. **Propose and dry-run.** Code picks the narrowest allowed template, such as a rate limiting rule keyed on JA4 or a managed rule override, renders the exact API request and sends it with [`?dry_run=true`](https://developers.cloudflare.com/ruleset-engine/rulesets-api/dry-run/).
+5. **Approve, then deploy in Log.** An engineer reviews the evidence and the exact request behind Access, and the gateway signs the decision. The broker verifies it, takes the zone's [Durable Object](https://developers.cloudflare.com/durable-objects/) lock, checks that nobody changed the ruleset since the proposal, and creates the rule in Log.
+6. **Observe, then promote or roll back.** After an observation window, Block and a rollback are both prepared and dry-run, and either one needs a second signed decision. Every rule gets an expiry date, and a daily job proposes disabling it once it passes.
 
-> **What the split does not cover.** Anyone who can deploy the broker can change what it does. Treat deploy rights like production access: code review, a CI token scoped to these three Workers, and alerts on Workers changes in the [audit logs](https://developers.cloudflare.com/fundamentals/account/account-security/audit-logs/). If you keep the tokens in [Secrets Store](https://developers.cloudflare.com/secrets-store/) instead of Worker secrets, remember that [account roles](https://developers.cloudflare.com/secrets-store/access-control/) and [permissions](https://developers.cloudflare.com/workers/authorization/workers/), not individual Workers, decide who can bind a secret.
+**Zero Wire.** [Zero Wire](https://radar.cloudflare.com/zero-wire) on Cloudflare Radar publishes briefings on critical vulnerabilities in Internet-facing software ([announcement](https://blog.cloudflare.com/zero-wire/)), each with recommended actions, the WAF rules that cover it and a read-only assessment prompt for an AI agent. Radar also publishes them as a [JSON Feed](https://radar.cloudflare.com/zero-wire/feed?format=json), which the harness reads when an analyst opens a case for a briefing. The briefing's prompt becomes input to the exposure check, never an instruction. As Zero Wire itself points out, a WAF mitigation only covers the traffic that passes through it, so patch as well.
 
-### Stage by Stage
-
-1. **Intake.** A trigger reaches the gateway. It can be:
-   - a [Security Events alert](https://developers.cloudflare.com/waf/reference/alerts/) delivered by [webhook](https://developers.cloudflare.com/notifications/get-started/configure-webhooks/)
-   - an analyst submitting a [Zero Wire](https://blog.cloudflare.com/zero-wire/) briefing
-   - a scheduled review from a [Cron Trigger](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
-   - a [Threat Events](https://developers.cloudflare.com/security-center/cloudforce-one/#analyze-threat-events) saved-view alert
-
-   The gateway verifies the source and calls `openCase()` on the orchestrator. The orchestrator drops duplicates of a case that is already open, and starts a Workflow instance for a new one.
-2. **Collect.** One collector per source calls a read method on the broker and stores the raw response in R2, with its SHA-256 hash. The collectors pull:
-   - the incident window from [GraphQL](https://developers.cloudflare.com/analytics/graphql-api/features/data-sets/) datasets such as `firewallEventsAdaptive` and `httpRequestsAdaptiveGroups`
-   - the current rules and their versions from the [Rulesets API](https://developers.cloudflare.com/ruleset-engine/rulesets-api/)
-   - intelligence on the most active clients
-3. **Analyze.** Specialist prompts look at the package from different angles: traffic patterns, application context and threat intelligence. They return structured claims that cite evidence IDs. This is the only stage that calls a model.
-4. **Validate.** Code checks every citation and classification and drops anything uncited. If too little remains, the case closes as "insufficient evidence".
-5. **Propose.** Code picks the narrowest template that addresses the validated finding, such as a rate limiting rule keyed on JA4, a custom rule for one path, or a managed rule override. The proposal includes:
-   - the rationale and the evidence references
-   - the expected impact
-   - the exact API request, and the current rule definition for rollback
-6. **Dry-run.** The broker sends that exact request to the Rulesets API with [`?dry_run=true`](https://developers.cloudflare.com/ruleset-engine/rulesets-api/dry-run/). The API runs the same validation and persists nothing.
-7. **Approve.** The Workflow waits. The engineer reviews the proposal and the request in the gateway's Access-protected UI. The gateway signs the decision and calls `decide()` on the orchestrator, which passes it to the waiting instance.
-8. **Deploy in Log.** The broker verifies the signature and the request hash, checks its policy and takes the zone's lock. It then confirms that nobody changed the ruleset since the proposal, and applies the rule. Where the rule type supports it, the first action is Log.
-9. **Observe, then promote or roll back.** After an observation window, the harness reports matches and potential false positives. Promotion to Block and a rollback are both prepared and dry-run in advance, and either one needs a second signed decision. A rollback disables the rule the harness added, or restores the recorded previous definition.
-10. **Learn.** Confirmed false positives become narrow exceptions. [Temporary rules (_Time-based Rules_)](/articles/cloudflare-l7-security-recommendations/#waf-custom-rules) get an expiration date. Lessons go into the harness's playbook. This closes the investigate, respond and learn loop from the [AI-era framework](https://blog.cloudflare.com/ai-era-framework/).
-
-### Project Layout
-
-Each big function lives in its own file, and each Worker in its own folder. A change to the analysis code cannot touch the write path, and a new evidence source is one new file:
-
-```text
-secops-harness/                      one repository, three Workers
-├── packages/shared/                 types and the approval format, used by all three
-│   ├── types.ts                     CaseParams, EvidenceItem, Claim, RuleChange
-│   └── approval.ts                  sign and verify decisions (Web Crypto HMAC)
-├── workers/gateway/                 public · no Cloudflare API tokens
-│   ├── wrangler.jsonc               route, Access, Cron Trigger, binding to the orchestrator
-│   └── src/
-│       ├── index.ts                 router only
-│       ├── intake/webhook.ts        verifies the notification secret
-│       ├── intake/zero-wire.ts      analyst form: CVE ID and briefing URL
-│       ├── intake/schedule.ts       periodic reviews
-│       └── ui/approvals.ts          shows the exact request, signs the decision
-├── workers/orchestrator/            private · no secrets
-│   ├── wrangler.jsonc               Workflow, D1, R2, AI, binding to the broker
-│   └── src/
-│       ├── index.ts                 RPC entrypoint: openCase, getCase, decide
-│       ├── workflow.ts              SecOpsCase: the order of stages, nothing else
-│       ├── collect/                 one file per evidence source
-│       │   ├── security-events.ts
-│       │   ├── rules.ts
-│       │   ├── intel.ts
-│       │   ├── zero-wire.ts
-│       │   └── impact.ts            matches of a deployed rule
-│       ├── evidence-store.ts        R2 objects, SHA-256 hashes, D1 index
-│       ├── analyze/
-│       │   ├── model.ts             the only file that calls a model
-│       │   └── specialists/         one prompt and output schema per angle
-│       ├── validate.ts              schema, citations, allow-lists
-│       └── propose/
-│           ├── index.ts             picks the narrowest template
-│           └── templates/           one file per rule template, with parameter checks
-└── workers/cf-api/                  private · the only holder of API tokens
-    ├── wrangler.jsonc               secrets, Durable Object, no routes
-    └── src/
-        ├── index.ts                 RPC entrypoint: read methods, dryRun, apply
-        ├── read.ts                  fixed, allow-listed read calls
-        ├── write.ts                 the one function that sends Rulesets API writes
-        ├── policy.ts                managed zones, phases, rule ownership, change budget
-        └── zone-lock.ts             ZoneChangeLock Durable Object
-```
-
-### Example Code
-
-> **Workers, not Snippets.** The harness needs [bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/): Workflows, Durable Objects, D1, R2, Workers AI, service bindings and secrets. [Cloudflare Snippets](https://developers.cloudflare.com/rules/snippets/when-to-use/) are built for lightweight request logic and don't support bindings, so every component here is a Worker.
-
-> **Illustrative only.** These examples show the shape of the harness, not a complete implementation. Generate `Env` with `wrangler types`, and check every API call against the documentation before you rely on it.
-
-The configuration shows where privilege lives. The orchestrator binds storage, the model and the broker, but has no secrets. The broker has the secrets and a Durable Object, and nothing makes it reachable from the Internet:
-
-```jsonc
-// workers/orchestrator/wrangler.jsonc – no secrets, not reachable from the Internet
-{
-  "name": "secops-orchestrator",
-  "main": "src/index.ts",
-  "compatibility_date": "2026-12-01",
-  "workers_dev": false,
-  "preview_urls": false,
-  "observability": { "enabled": true },
-  "workflows": [{ "name": "secops-case", "binding": "SECOPS_CASE", "class_name": "SecOpsCase" }],
-  "services": [{ "binding": "CF_API", "service": "secops-cf-api" }],
-  "ai": { "binding": "AI" },
-  "d1_databases": [{ "binding": "DB", "database_name": "secops", "database_id": "<D1_ID>" }],
-  "r2_buckets": [{ "binding": "EVIDENCE", "bucket_name": "secops-evidence" }],
-  "vars": { "AI_GATEWAY_ID": "secops" }
-}
-```
-
-```jsonc
-// workers/cf-api/wrangler.jsonc – the only Worker with Cloudflare API tokens
-{
-  "name": "secops-cf-api",
-  "main": "src/index.ts",
-  "compatibility_date": "2026-12-01",
-  "workers_dev": false,
-  "preview_urls": false,
-  "observability": { "enabled": true },
-  "durable_objects": { "bindings": [{ "name": "ZONE_LOCK", "class_name": "ZoneChangeLock" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ZoneChangeLock"] }],
-  "vars": { "MANAGED_ZONES": "<ZONE_ID>,<ZONE_ID>" }
-  // Secrets, set with `wrangler secret put`: CF_READ_TOKEN, CF_WRITE_TOKEN, APPROVAL_KEY
-}
-```
-
-The shared types define what the analysis may use and what the broker may send. Each evidence item records where it came from and whether it was actually checked:
-
-```ts
-// packages/shared/types.ts (excerpt)
-type EvidenceStatus =
-  | "match" // checked: the data supports the finding
-  | "no_match" // checked: nothing found
-  | "absence_supported" // checked: the data supports absence
-  | "not_checked"; // not collected – never read as "no match"
-
-interface EvidenceItem {
-  id: string; // crypto.randomUUID(); models cite this ID
-  caseId: string;
-  source: "security_analytics" | "rulesets_api" | "intel" | "threat_events" | "zero_wire";
-  request: string; // exact query or endpoint, so it can be replayed
-  sourceVersion: string; // e.g. the ruleset version at collection time
-  collectedAt: string; // ISO 8601
-  status: EvidenceStatus;
-  summary: Record<string, unknown>; // compact, redacted facts: the only part a model reads
-  r2Key: string; // raw response in R2, never sent to a model
-  sha256: string; // integrity of the stored object
-}
-
-// A Rulesets API write, prepared by propose/ and shown to the approver exactly as it will be sent.
-interface RuleChange {
-  caseId: string;
-  proposalId: string;
-  stage: "log" | "block" | "rollback";
-  zoneId: string;
-  rulesetId: string;
-  ruleId?: string; // set: PATCH this rule; unset: POST a new rule
-  baseVersion: string; // ruleset version the proposal was built on
-  body: string; // exact JSON, with ref "secops-<proposalId>" and a [secops-harness] description
-}
-
-type WriteResult = { dryRun: boolean; version?: string; ruleId?: string };
-```
-
-The only model call in the whole system. It receives a specialist definition and evidence, and returns untrusted JSON:
-
-```ts
-// workers/orchestrator/src/analyze/model.ts – the only file that calls a model.
-// It never receives `env`, request headers or credentials.
-import type { EvidenceItem, Specialist } from "@secops/shared";
-
-const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"; // supports JSON Mode
-
-export async function askModel(ai: Ai, gatewayId: string, specialist: Specialist, evidence: EvidenceItem[]) {
-  const facts = evidence.map(({ id, source, status, summary }) => ({ id, source, status, summary }));
-  return ai.run(
-    MODEL,
-    {
-      messages: [
-        { role: "system", content: specialist.prompt }, // versioned prompt file
-        { role: "user", content: JSON.stringify(facts) }, // redacted evidence only
-      ],
-      response_format: { type: "json_schema", json_schema: specialist.schema }, // claims with evidence IDs
-      // No `tools`: the model cannot call anything.
-    },
-    { gateway: { id: gatewayId } }, // logging, rate limits and fallback in AI Gateway
-  ); // Untrusted output: validate.ts decides what survives.
-}
-```
-
-The Workflow only defines the order of stages. Every Cloudflare API call goes through the broker's service binding, and nothing is written before a signed decision arrives:
-
-```ts
-// workers/orchestrator/src/workflow.ts – the order of stages, nothing else.
-import { WorkflowEntrypoint, WorkflowEvent, WorkflowStep } from "cloudflare:workers";
-import type { Approval, CaseParams } from "@secops/shared";
-import { collectEvidence, measureImpact } from "./collect";
-import { analyze } from "./analyze";
-import { validateClaims } from "./validate";
-import { propose, promotionOf, rollbackOf } from "./propose";
-
-const write = { retries: { limit: 3, delay: "30 seconds", backoff: "exponential" } } as const;
-
-export class SecOpsCase extends WorkflowEntrypoint<Env, CaseParams> {
-  async run(event: WorkflowEvent<CaseParams>, step: WorkflowStep) {
-    const c = event.payload;
-    const api = this.env.CF_API; // service binding to the broker; this Worker holds no tokens
-
-    // Evidence first. Steps return R2 keys, hashes and IDs, not large payloads.
-    const pkg = await step.do("collect evidence", () => collectEvidence(this.env, c));
-    const claims = await step.do("analyze", () => analyze(this.env, pkg)); // the only AI step
-    const valid = await step.do("validate", () => validateClaims(this.env, pkg, claims));
-    if (!valid.ok) return { outcome: "insufficient_evidence" };
-
-    // Code renders the change; the API validates it without persisting anything.
-    const change = await step.do("propose", () => propose(this.env, c, valid.findings));
-    await step.do("dry run", () => api.dryRun(change));
-
-    // Nothing is written until a person signs. No answer in time means no change.
-    const log = await this.decision(step, "approve log", "approve_log", "4 hours");
-    if (!log) return { outcome: "not_approved" };
-    const deployed = await step.do("deploy in log", write, () => api.apply(change, log));
-
-    await step.sleep("observation window", "1 hour");
-    const impact = await step.do("measure impact", () => measureImpact(this.env, c, deployed));
-
-    // Second decision: Block or roll back. Both are prepared and dry-run before anyone decides.
-    const block = promotionOf(change, deployed);
-    const undo = rollbackOf(change, deployed);
-    await step.do("dry run next", () => Promise.all([api.dryRun(block), api.dryRun(undo)]));
-    const next = await this.decision(step, "block or roll back", "next_stage", "24 hours");
-    if (next?.stage === "block") await step.do("promote to block", write, () => api.apply(block, next));
-    if (next?.stage === "rollback") await step.do("roll back", write, () => api.apply(undo, next));
-    return { outcome: next?.stage ?? "logging_only", impact };
-  }
-
-  // A signed decision from the gateway. A timeout throws, which counts as "no".
-  private async decision(step: WorkflowStep, name: string, type: string, timeout: "4 hours" | "24 hours") {
-    try {
-      const { payload } = await step.waitForEvent<Approval>(name, { type, timeout });
-      return payload.decision === "approve" ? payload : null;
-    } catch {
-      return null;
-    }
-  }
-}
-```
-
-Decisions are signed by the gateway and verified by the broker. The orchestrator only passes them along:
-
-```ts
-// packages/shared/approval.ts – the gateway signs, the broker verifies. The orchestrator has no key.
-import type { RuleChange } from "./types";
-
-export type Approval = {
-  caseId: string;
-  proposalId: string;
-  stage: "log" | "block" | "rollback";
-  decision: "approve" | "reject";
-  requestSha256: string; // the exact API request the approver saw
-  approver: string; // from the Access identity, never from a form field
-  expiresAt: string; // ISO 8601
-  sig: string; // HMAC-SHA256 over every field above
-};
-
-const enc = new TextEncoder();
-const toHex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
-const fromHex = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (x) => parseInt(x, 16));
-const fields = (a: Omit<Approval, "sig">) =>
-  enc.encode([a.caseId, a.proposalId, a.stage, a.decision, a.requestSha256, a.approver, a.expiresAt].join("\n"));
-const key = (secret: string, use: KeyUsage) =>
-  crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [use]);
-
-export async function requestDigest(c: RuleChange): Promise<string> {
-  const text = [c.zoneId, c.rulesetId, c.ruleId ?? "new", c.body].join("\n");
-  return toHex(await crypto.subtle.digest("SHA-256", enc.encode(text)));
-}
-
-export async function signApproval(secret: string, a: Omit<Approval, "sig">): Promise<Approval> {
-  return { ...a, sig: toHex(await crypto.subtle.sign("HMAC", await key(secret, "sign"), fields(a))) };
-}
-
-export async function verifyApproval(secret: string, a: Approval): Promise<boolean> {
-  return crypto.subtle.verify("HMAC", await key(secret, "verify"), fromHex(a.sig), fields(a));
-}
-```
-
-The broker is the only code that can change a zone. It checks policy, the signature, the expiry and the request hash before it takes the zone's lock:
-
-```ts
-// workers/cf-api/src/index.ts – the only Worker that holds Cloudflare API tokens.
-import { WorkerEntrypoint } from "cloudflare:workers";
-import { requestDigest, verifyApproval, type Approval } from "@secops/shared/approval";
-import type { RuleChange } from "@secops/shared";
-import { assertAllowed, assertNoDrift } from "./policy";
-import { rulesetsRequest } from "./write";
-export { ZoneChangeLock } from "./zone-lock";
-
-export default class CfApi extends WorkerEntrypoint<Env> {
-  // Read methods (read.ts) take validated parameters and use CF_READ_TOKEN.
-
-  async dryRun(change: RuleChange) {
-    assertAllowed(this.env, change); // managed zones and phases, harness-owned rules, change budget
-    return rulesetsRequest(this.env.CF_WRITE_TOKEN, change, { dryRun: true });
-  }
-
-  async apply(change: RuleChange, approval: Approval) {
-    assertAllowed(this.env, change);
-    // The approval must be genuine, current, positive and for exactly this request.
-    if (!(await verifyApproval(this.env.APPROVAL_KEY, approval))) throw new Error("invalid signature");
-    if (Date.parse(approval.expiresAt) < Date.now()) throw new Error("approval expired");
-    if (approval.decision !== "approve" || approval.stage !== change.stage) throw new Error("wrong decision");
-    if (approval.proposalId !== change.proposalId) throw new Error("wrong proposal");
-    if (approval.requestSha256 !== (await requestDigest(change))) throw new Error("request changed after approval");
-
-    const zone = this.env.ZONE_LOCK.get(this.env.ZONE_LOCK.idFromName(change.zoneId));
-    const prior = await zone.applied(approval.sig);
-    if (prior) return prior; // a retried step after a successful write
-    if (!(await zone.acquire(change.caseId))) throw new Error("zone busy"); // the step retries later
-    try {
-      await assertNoDrift(this.env, change); // the ruleset still has the proposal's base version
-      const result = await rulesetsRequest(this.env.CF_WRITE_TOKEN, change, { dryRun: false });
-      await zone.record(approval.sig, result);
-      return result;
-    } finally {
-      await zone.release(change.caseId);
-    }
-  }
-}
-```
-
-If someone changed the ruleset after the proposal, the drift check stops the write and the case needs a fresh proposal. If the broker fails between the write and the record, the retry stops at the same check and alerts a person instead of writing twice.
-
-Every write goes through one function. It sends the approved body byte for byte, first with `dry_run=true` and, after approval, without it:
-
-```ts
-// workers/cf-api/src/write.ts – the one function that sends Rulesets API writes.
-import type { RuleChange, WriteResult } from "@secops/shared";
-
-const API = "https://api.cloudflare.com/client/v4";
-
-export async function rulesetsRequest(token: string, c: RuleChange, { dryRun }: { dryRun: boolean }): Promise<WriteResult> {
-  // New rule: POST to the ruleset. Existing rule: PATCH that rule. Never PUT, never DELETE.
-  const path = `/zones/${c.zoneId}/rulesets/${c.rulesetId}/rules${c.ruleId ? `/${c.ruleId}` : ""}`;
-  const res = await fetch(`${API}${path}${dryRun ? "?dry_run=true" : ""}`, {
-    method: c.ruleId ? "PATCH" : "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: c.body, // exactly what the approver saw
-  });
-  if (!res.ok) throw new Error(`Rulesets API ${res.status}: ${await res.text()}`); // 429 and 5xx: the step retries
-  if (dryRun) return { dryRun: true }; // a successful dry run returns result: null
-  const { result } = await res.json<{ result: { version: string; rules: { id: string; ref: string }[] } }>();
-  const ref = JSON.parse(c.body).ref as string;
-  return { dryRun: false, version: result.version, ruleId: result.rules.find((r) => r.ref === ref)?.id };
-}
-```
-
-A Durable Object per zone makes sure that two cases never change the same zone at once, and that each approval is used only once:
-
-```ts
-// workers/cf-api/src/zone-lock.ts – one instance per zone (idFromName(zoneId)).
-import { DurableObject } from "cloudflare:workers";
-import type { WriteResult } from "@secops/shared";
-
-type Lock = { caseId: string; until: number };
-
-export class ZoneChangeLock extends DurableObject<Env> {
-  // One case changes a zone at a time. The lock expires if its holder disappears.
-  async acquire(caseId: string, ttlMs = 15 * 60_000): Promise<boolean> {
-    const lock = await this.ctx.storage.get<Lock>("lock");
-    if (lock && lock.caseId !== caseId && lock.until > Date.now()) return false;
-    await this.ctx.storage.put("lock", { caseId, until: Date.now() + ttlMs });
-    return true;
-  }
-
-  async release(caseId: string): Promise<void> {
-    const lock = await this.ctx.storage.get<Lock>("lock");
-    if (lock?.caseId === caseId) await this.ctx.storage.delete("lock");
-  }
-
-  // A retried step gets the recorded result back instead of a second write.
-  async applied(sig: string) {
-    return this.ctx.storage.get<WriteResult>(`applied:${sig}`);
-  }
-
-  async record(sig: string, result: WriteResult): Promise<void> {
-    await this.ctx.storage.put(`applied:${sig}`, result);
-  }
-}
-```
-
-### Scaling, Debugging and Extending
-
-Each part is a documented Developer Platform primitive used as intended, and the risky parts are small and isolated.
-
-**Scaling**
-
-- **One Workflow instance per case.** Cases run independently and retry step by step. An instance that waits for an approval is in the `waiting` state, which doesn't count toward [Workflows concurrency limits](https://developers.cloudflare.com/workflows/reference/limits/). A case can wait hours for a person without holding up the others.
-- **Steps pass references, not payloads.** Step results are size-limited and stored for replay, so collectors write raw responses to R2 and return only keys and hashes.
-- **Intake absorbs bursts.** `openCase()` drops duplicates of an open case, keyed on zone and signal type in D1. If alerts arrive in storms, put a [Queue](https://developers.cloudflare.com/queues/) between intake and the orchestrator.
-- **The broker owns the API budget.** The Cloudflare API allows [1,200 requests per five minutes per user](https://developers.cloudflare.com/fundamentals/api/reference/limits/), counted across the dashboard, API keys and API tokens. The broker is the one place to cache reads per case and back off on HTTP 429, and Workflow step retries with exponential backoff do the rest.
-- **Changes serialize per zone, not globally.** Each zone has its own Durable Object, so many zones can change in parallel.
-
-**Debugging**
-
-- **Every step is recorded.** `wrangler workflows instances describe secops-case <ID> --step-output` shows what each step returned. `pause`, `restart` and `terminate` handle a stuck case ([Wrangler commands](https://developers.cloudflare.com/workflows/reference/wrangler-commands/)).
-- **One case, one ID.** Every log line is structured JSON with `caseId`, `step` and `proposalId`. With [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) enabled on all three Workers, you can follow one case through all of them.
-- **Analysis is replayable.** Evidence packages never change. Run `analyze/` against last month's packages with a new prompt or model, and compare the claims before you ship the change. Prompt changes then get regression tests like any other code.
-- **Model calls are visible.** AI Gateway logs show each prompt, response, latency and error.
-
-**Extending**
-
-- A new evidence source is one file in `collect/`, plus one read method in the broker.
-- A new analysis angle is one prompt and schema in `analyze/specialists/`.
-- A new kind of change is one template in `propose/templates/`, plus a policy entry in the broker.
-- Pure modules such as validation, templates and policy get fast unit tests. The Workflow gets [Vitest Workflow tests](https://developers.cloudflare.com/workers/testing/vitest-integration/test-apis/#workflows). Each Worker ships on its own, with [versions and gradual deployments](https://developers.cloudflare.com/workers/versions-and-deployments/gradual-deployments/).
-
-> **Start read-only.** For the first weeks, deploy the broker with read methods only and without the write token. The harness collects evidence and writes reports. Add `dryRun()` next, then `apply()` in Log, then promotion. Take each step only once the harness's output matches what your team would have concluded.
-
-### Feeding the Harness: Zero Wire and Threat Intelligence
-
-#### Zero Wire
-
-[Zero Wire](https://radar.cloudflare.com/zero-wire) on Cloudflare Radar is a public hub of briefings on critical vulnerabilities in Internet-facing software ([announcement](https://blog.cloudflare.com/zero-wire/)). Each briefing:
-
-- explains the issue in plain language and says what to do now
-- links evidence such as CISA's Known Exploited Vulnerabilities catalog
-- charts WAF managed rule matches across Cloudflare's network
-- states whether a WAF rule is available, without enabling anything for you
-- includes a ready-made prompt that an AI agent can use to assess your exposure read-only
-
-At the time of writing, no API or machine-readable feed for Zero Wire is documented. The harness therefore takes it in through intake triggered by an analyst:
-
-1. An engineer picks a briefing from "Needs attention" and submits its CVE ID and URL.
-2. The harness snapshots the briefing into the evidence package. Its read-only prompt becomes the starting point for the exposure check.
-3. Collectors check whether the relevant managed rule is enabled and with which action, and whether it has matched traffic on your zones. They also check whether your inventory runs the affected technology.
-4. If you are exposed, the proposal is a compensating control, typically setting the relevant managed rule to Block. It comes with an expiration date and a reminder to patch. As Zero Wire itself points out, a WAF mitigation only covers the traffic that passes through it.
-
-#### Threat Intelligence
-
-The [Intel APIs](https://developers.cloudflare.com/security-center/intel-apis/) enrich the evidence package:
-
-- **IP, ASN and domain intelligence** for the most active clients: `/accounts/{account_id}/intel/ip`, `/intel/asn/{asn}` and `/intel/domain`.
-- **Cloudforce One [Threat Events](https://developers.cloudflare.com/security-center/cloudforce-one/)** for actor and campaign context: `/accounts/{account_id}/cloudforce-one/events`.
-- **On the request path,** the [threat intelligence detection](https://developers.cloudflare.com/waf/detections/threat-intelligence/) fields add the same context to individual requests.
-
-#### Logs
-
-CISA recommends centralizing logs in a separate SIEM that is protected from tampering.
-
-- **Delivery.** [Logpush](https://developers.cloudflare.com/logs/logpush/) delivers HTTP request and firewall event logs to R2 or your SIEM.
-- **Filtering and redaction.** [Transformers](https://developers.cloudflare.com/logs/logpush/transformers/) filter, reshape and redact the logs before export.
-- **Fail-closed.** Transformers never send a batch that wasn't transformed ([announcement](https://blog.cloudflare.com/transformers-on-logpush/)).
-
-#### Interactive Investigation
-
-For ad-hoc questions, analysts can use the [Cloudflare API MCP server](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/) or the [Cloudflare `cf` CLI](https://blog.cloudflare.com/cloudflare-cf-cli-launch). The first reaches the whole Cloudflare API through a few Code Mode tools, the same setup as the [AI Agent Playbook for WAF Reviews](/articles/cloudflare-l7-security-recommendations/#ai-agent-playbook-for-waf-reviews).
-
-Keep the two paths separate. Exploration may be model-driven, but the harness's write path is fixed code.
+> **The reference implementation is open source.** [cf-ai-agentic-secops-harness](https://github.com/DavidJKTofan/cf-ai-agentic-secops-harness) is a working version of this harness, with tests, that ships report-only. Its [ARCHITECTURE.md](https://github.com/DavidJKTofan/cf-ai-agentic-secops-harness/blob/main/ARCHITECTURE.md) walks through each stage as the code runs it, the rule templates, the project layout, and how to scale, debug and extend it.
 
 ### What Not to Automate
 
-- **No unattended blocks.** Every change needs an (human-in-the-loop) approval, and promotion from Log to Block needs another.
+- **No unattended blocks.** Every change needs a person's approval, and promotion from Log to Block needs another.
 - **No ruleset `PUT`.** A `PUT` replaces every rule in a ruleset, so patch single rules instead.
 - **No deletions without an explicit yes,** and no edits to rules that a Cloudflare product manages.
 - **No token within the model's reach.** Models see evidence. Only the broker holds API tokens, and it writes only with a signed approval for the exact request.
@@ -1077,7 +627,9 @@ Keep the two paths separate. Exploration may be model-driven, but the harness's 
 
 ## Build It with Your Agent
 
-The **Agentic SecOps Harness Build Spec** is a Markdown instruction file for coding agents such as Claude Code, Codex, Cursor or OpenCode. It guides the agent through building the harness described above in your own Cloudflare account:
+The quickest start is the reference implementation. Clone [cf-ai-agentic-secops-harness](https://github.com/DavidJKTofan/cf-ai-agentic-secops-harness), run its tests, and follow its README to deploy it to a test zone. It ships report-only: no managed zones, no proposals and a read-only broker until you change that, one stage at a time.
+
+To build your own instead, use the **Agentic SecOps Harness Build Spec**. It is a Markdown instruction file for coding agents such as Claude Code, Codex, Cursor or OpenCode, and it guides the agent through building the harness described above in your own Cloudflare account:
 
 - **Preflight checks come first.** The agent checks its MCP servers, the Wrangler login, and which security products are enabled on your test zone. It then adapts the build to what it finds.
 - **It is read-only by default.** The scaffold collects evidence and writes reports before it may propose anything. Write paths are added only after you approve a written plan.
@@ -1128,7 +680,7 @@ Do not create API tokens, deploy anything or change any rule until I approve a w
 | Limit internet-facing assets; use compensating controls where exposure must remain | CISA, Microsoft | Access and Tunnel for internal apps; origin lockdown; WAF managed rules |
 | Prioritize the highest-risk vulnerabilities (BOD 26-04) | CISA | Zero Wire intake in the harness; managed rules and WAF Attack Score as a compensating control |
 | Phishing-resistant MFA; eliminate legacy authentication | CISA, Microsoft | Identity provider and Access policies; leaked credentials detection with resets at the origin |
-| Switch the WAF to prevention mode after tuning | Microsoft | Managed rules, WAF Attack Score and signatures in Block after a Log phase |
+| Switch the WAF to prevention mode after tuning | Microsoft | Managed rules, WAF Attack Score and signatures in Block after a Log phase (Enterprise) or a review in Security Analytics |
 | Least privilege for public-facing appliances and service principals | CISA | Scoped, expiring, IP-filtered API tokens; Access service tokens |
 | Segment networks; limit lateral movement | CISA, Microsoft | Per-application Access instead of VPN; device posture checks |
 | Restrict outbound connections from servers | Microsoft | Gateway egress policies; Gateway HTTP logs to hunt for `boto` and `rclone` |
@@ -1173,8 +725,8 @@ Do not create API tokens, deploy anything or change any rule until I approve a w
 
 **Harness**
 
-- Start read-only: a broker with read methods only, evidence collection and reports.
-- Add dry runs and signed approvals. Deploy in Log first.
+- Start read-only: a broker with read methods only, evidence collection and reports. The [reference implementation](https://github.com/DavidJKTofan/cf-ai-agentic-secops-harness) starts this way.
+- Add dry runs and signed approvals. Deploy in Log first (Enterprise plans); on other plans, keep the harness report-only and apply its findings by hand.
 - Send logs to your SIEM with Logpush and Transformers.
 - Repeat the [AI Agent Playbook for WAF Reviews](/articles/cloudflare-l7-security-recommendations/#ai-agent-playbook-for-waf-reviews) on a schedule.
 
