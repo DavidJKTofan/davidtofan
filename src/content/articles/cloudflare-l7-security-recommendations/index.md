@@ -1,7 +1,7 @@
 ---
 title: General Application Security Recommendations
 date: 2024-09-08
-modified: 2026-10-09
+modified: 2026-12-13
 description: "This guide provides non-exhaustive recommendations and general best practices to achieve a comprehensive L7 Application Security approach with Cloudflare."
 tags: ["application security", "cloudflare"]
 type: "article"
@@ -41,6 +41,30 @@ Practical implications:
 
 Reference: [Phases list](https://developers.cloudflare.com/ruleset-engine/reference/phases-list/) and [WAF phases](https://developers.cloudflare.com/waf/reference/phases/).
 
+### Rules Language Essentials
+
+Every expression below is written in the [Rules language](https://developers.cloudflare.com/ruleset-engine/rules-language/), which is based on Wireshark display filters. A few details explain most rules that don't match as expected:
+
+- **String comparisons are case-sensitive.** `eq`, `contains` and `in` compare exact values, so wrap the field in [`lower()`](https://developers.cloudflare.com/ruleset-engine/rules-language/functions/#lower) and compare it with a lowercase value: `lower(http.request.uri.path) contains "/wp-login.php"`.
+- **`wildcard` matches the whole value.** The [`wildcard`](https://developers.cloudflare.com/ruleset-engine/rules-language/operators/#wildcard-matching) operator is case-insensitive and must match the entire field, as in `http.request.uri.path wildcard "/api/*"`. `strict wildcard` is its case-sensitive variant.
+- **Regular expressions are the last resort.** The [`matches`](https://developers.cloudflare.com/ruleset-engine/rules-language/operators/#regular-expression-matching) operator requires a Business plan or above, and a rule can contain at most 64 regular expressions. Prefer `contains`, `wildcard`, `starts_with()` and `ends_with()`. When you do need a regular expression, the [raw string syntax](https://developers.cloudflare.com/ruleset-engine/rules-language/values/#raw-string-syntax) (`r"..."`) avoids double escaping.
+- **Expressions have a size limit.** A rule expression can be at most [4,096 characters](https://developers.cloudflare.com/ruleset-engine/rules-language/expressions/#maximum-rule-expression-length) long. Move long sets of IP addresses, ASNs or hostnames into [Lists](https://developers.cloudflare.com/waf/tools/lists/), as in `ip.src in $allowed_ips`.
+- **Headers, cookies and query arguments are arrays.** `http.request.headers["x-api-key"]` returns every value of that header. Use [`any()`](https://developers.cloudflare.com/ruleset-engine/rules-language/functions/#any) with `[*]` to test each value, as in `any(http.request.headers["x-api-key"][*] eq "...")`, and `len(...) gt 0` to test whether the header is present at all. Write header names in lowercase.
+
+Reference: [Expressions](https://developers.cloudflare.com/ruleset-engine/rules-language/expressions/), [Operators](https://developers.cloudflare.com/ruleset-engine/rules-language/operators/), [Values](https://developers.cloudflare.com/ruleset-engine/rules-language/values/), [Functions](https://developers.cloudflare.com/ruleset-engine/rules-language/functions/) and [Fields](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/).
+
+### URL Normalization
+
+The same path can be written in many ways: `/%68ello` is `/hello`. Automated tools try such variations, for example extra slashes or encoded characters, to slip past path-based rules. [URL normalization](https://developers.cloudflare.com/rules/normalization/) rewrites incoming URLs into one form before WAF custom rules, Workers and Access evaluate them, so a rule on `/admin` matches every way of writing it.
+
+- **Normalize incoming URLs** is on by default. Keep it on. Cloudflare always merges successive slashes, even when it's off.
+- **Normalization type** defaults to _RFC-3986_. The _Cloudflare_ type also converts backslashes into forward slashes and merges successive slashes before applying RFC 3986.
+- **Normalize URLs to origin** is off by default, so the origin receives the URL as the client sent it. If the origin then decodes or collapses the path differently, the WAF and the application disagree about which path was requested. Consider turning it on unless your origin depends on the original URL. Cloudflare also recommends it when you use [custom cache keys](https://developers.cloudflare.com/cache/how-to/cache-keys/).
+
+> _**Note**: following RFC 3986, neither normalization type decodes an encoded slash (`%2F`). If your origin decodes it, [normalize encoded slashes](https://developers.cloudflare.com/rules/transform/examples/normalize-encoded-slash/) with a URL Rewrite Rule so rules and origin see the same path._
+
+Reference: [URL normalization settings](https://developers.cloudflare.com/rules/normalization/settings/).
+
 ### HTTP/S Network Ports
 
 Cloudflare's proxy only handles a [specific set of HTTP/S ports](https://developers.cloudflare.com/fundamentals/reference/network-ports/): `80`, `8080`, `8880`, `2052`, `2082`, `2086`, `2095` for HTTP, and `443`, `2053`, `2083`, `2087`, `2096`, `8443` for HTTPS. Requests to any other port on a proxied hostname are not handled by Cloudflare's proxy by default. For that you'd require [Spectrum](https://developers.cloudflare.com/spectrum/).
@@ -75,7 +99,7 @@ Cloudflare adds, modifies, and removes a number of [HTTP headers](https://develo
 - Cloudflare may strip a few response headers (`Alt-Svc`, `X-Accel-*`) and may drop request headers with names considered invalid, such as those containing a `.` (dot) character.
 - If you do **not** want visitor IPs forwarded at all, enable the _Remove visitor IP headers_ [Managed Transform](https://developers.cloudflare.com/rules/transform/managed-transforms/reference/).
 
-> _**Note**: any header a client sends can be spoofed. Headers added by Cloudflare are only trustworthy at the origin if the origin is locked down to accept traffic exclusively from Cloudflare — see [Origin Server Protection](#origin-server-protection).
+> _**Note**: any header a client sends can be spoofed. Headers added by Cloudflare are only trustworthy at the origin if the origin is locked down to accept traffic exclusively from Cloudflare — see [Origin Server Protection](#origin-server-protection)._
 
 ### The `/cdn-cgi/` Endpoint
 
@@ -104,7 +128,7 @@ The format follows the client's `Accept` header: HTML by default, structured JSO
 Why this matters for security:
 
 - **API clients and agents receive parseable errors** instead of an HTML page they cannot interpret — relevant whenever a mitigation lands on a non-browser client.
-- **[Custom Errors](https://developers.cloudflare.com/rules/custom-errors/) take precedence.** An uploaded Error Page is served to every client regardless of `Accept`, while [Custom Error Rules](https://developers.cloudflare.com/rules/custom-errors/#custom-error-rules) can match on the `Accept` header, letting you serve JSON to APIs, Markdown to agents, and branded HTML to browsers from the same zone. See [Branding](#branding).
+- **[Custom Errors](https://developers.cloudflare.com/rules/custom-errors/) take precedence.** An uploaded Error Page is served to every client regardless of `Accept`, while [Custom Error Rules](https://developers.cloudflare.com/rules/custom-errors/#custom-error-rules) can match on the `Accept` header, letting you serve JSON to APIs, Markdown to agents, and branded HTML to browsers from the same zone. Custom Error Rules also replace Cloudflare's own WAF block pages, rate limiting responses and challenge pages unless their expression excludes them. See [Serve Generic Error Responses](#serve-generic-error-responses).
 
 > _**Note**: keep error content generic. Verbose error output leaks stack traces, origin hostnames, and framework versions._
 
@@ -473,6 +497,22 @@ Expression Preview:
 
 Reference: [Common use cases for custom rules](https://developers.cloudflare.com/waf/custom-rules/use-cases/) and [Functions](https://developers.cloudflare.com/ruleset-engine/rules-language/functions/).
 
+#### Block Public API Specs and Diagnostic Endpoints
+
+OpenAPI specifications, Swagger UI, source maps and framework diagnostic endpoints hand an attacker a map of the application: every route, parameter and internal name. Agentic attack tools download that map and call the high-value routes directly, skipping the normal user flow. Unless a partner needs them, keep them off the Internet.
+
+Expression Preview:
+
+```text
+((lower(http.request.uri.path) contains "/swagger" or lower(http.request.uri.path) contains "/openapi" or lower(http.request.uri.path) contains "/api-docs" or lower(http.request.uri.path) contains "/actuator" or lower(http.request.uri.path) contains "/heapdump" or ends_with(lower(http.request.uri.path), ".map")) and not ip.src in $trusted_partners)
+```
+
+With the action _Block_ and, on Pro plans and above, a short custom `404` response, so the path looks like it doesn't exist.
+
+> _**Note**: the rule doesn't try to recognize any tool. It removes the map, so it keeps working whatever the agent is called. Error-tracking services and developer tools fetch source maps too: upload them to your error-tracking service, or serve them from a hostname only your team can reach. If an uptime monitor calls `/actuator/health` through Cloudflare, exclude that path. As with sensitive files, the real fix is not to deploy these files and endpoints publicly at all._
+
+Reference: [Adapting to AI penetration testing orchestrators](https://blog.cloudflare.com/adapting-to-ai-penetration-testing-orchestrators/) and [API Discovery](https://developers.cloudflare.com/api-shield/security/api-discovery/).
+
 #### Mutual TLS Authentication
 
 Block all requests that do not have a valid client certificate for Mutual TLS (mTLS) authentication on a specific hostname. In this scenario, mTLS refers to the connection between the client and Cloudflare.
@@ -506,6 +546,28 @@ Expression Preview:
 ```text
 (http.host in {"mtls.example.com" "mtls2.example.com"} and cf.tls_client_auth.cert_serial ne "<CLIENT_CERT_SERIAL>")
 ```
+
+#### Enforce JWT Validation
+
+Once an API Shield [JWT Validation](https://developers.cloudflare.com/api-shield/security/jwt-validation/) token configuration exists, Cloudflare validates every token it finds in the configured headers or cookies: the signature, the expiry (`exp`) and the not-before time (`nbf`), allowing 60 seconds of clock drift. Cloudflare recommends WAF Custom Rules to act on the results.
+
+Require a valid token on the API, except on the routes that issue or refresh tokens and on CORS preflight requests:
+
+```text
+(starts_with(http.request.uri.path, "/api/") and not http.request.uri.path in {"/api/login" "/api/token/refresh"} and http.request.method ne "OPTIONS" and not any(cf.api_gateway.tokens.valid[*] == "<TOKEN_CONFIGURATION_ID>"))
+```
+
+To match only requests that present a token that fails validation (expired, tampered with or signed with an unknown key) and ignore requests without one:
+
+```text
+(any(cf.api_gateway.tokens.presented[*] == "<TOKEN_CONFIGURATION_ID>") and not any(cf.api_gateway.tokens.valid[*] == "<TOKEN_CONFIGURATION_ID>"))
+```
+
+Real clients rarely send a broken token, while tools that test forged or replayed tokens do it constantly. That makes the second rule a strong signal even in Log mode.
+
+> _**Note**: token configurations don't fetch keys from a JWKS URL. Update them when your identity provider rotates its keys, or [synchronize them with a Worker](https://developers.cloudflare.com/api-shield/security/jwt-validation/jwt-worker/), or valid tokens start failing. Keep token lifetimes short: validation stops forged and expired tokens, and short lifetimes limit what a stolen one is worth. JWT Validation requires API Shield on an Enterprise plan. Start with the Log action._
+
+References: [WAF custom rule examples for JWT Validation](https://developers.cloudflare.com/api-shield/security/jwt-validation/#waf-custom-rule-examples) and [Configure JWT validation via the API](https://developers.cloudflare.com/api-shield/security/jwt-validation/api/).
 
 #### User-Specific JWT Claim Mitigation
 
@@ -561,6 +623,8 @@ Restricting the rule to `POST` requests ensures it never matches the first HTML 
 
 > _**Note**: Test with a logging action before enforcing rules to avoid impacting legitimate traffic. Additionally, the Rule should only apply on critical paths and not on initial landing pages, where JS might have not been injected yet. Never apply it to native mobile app or WebSocket endpoints._
 
+> _**Note**: [Precursor](https://developers.cloudflare.com/cloudflare-challenges/precursor/) goes further than JSD: its script collects client-side signals across the whole session, and in Armed mode it feeds the bot score and can revoke `cf_clearance` mid-session. In Armed mode it replaces JSD. Start in Monitor mode, and [exclude APIs](https://developers.cloudflare.com/cloudflare-challenges/precursor/#use-precursor-with-apis)._
+
 Reference: [Enforcing execution of JavaScript detections](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/javascript-detections/#2-enforce-execution-of-javascript-detections).
 
 #### Visibility into IPv6 IPs
@@ -607,7 +671,13 @@ Expression Preview:
 (http.host eq "www.example.com" and http.request.uri.path contains "/api/user/create" and http.request.method eq "POST" and cf.fraud_detection.disposable_email)
 ```
 
-> _**Note**: label your sign-up endpoint with `cf-sign-up` using [Endpoint Labels](https://developers.cloudflare.com/api-shield/management-and-monitoring/endpoint-labels/) if it is not detected automatically._
+[Account Abuse Protection](https://developers.cloudflare.com/bots/account-abuse-protection/) also detects bulk account creation on sign-up endpoints, reported as fraud detection IDs `201326594`, `201326595`, `201326596` and `201326597`:
+
+```text
+(http.request.method eq "POST" and any(cf.fraud.detection_ids[*] in {201326594 201326595 201326596 201326597}))
+```
+
+> _**Note**: label your sign-up endpoint with `cf-sign-up` using [Endpoint Labels](https://developers.cloudflare.com/api-shield/management-and-monitoring/endpoint-labels/) if it is not detected automatically. Account Abuse Protection is in Early Access for Bot Management Enterprise customers. `cf.fraud.email_risk eq "high"` matches the same disposable email domains on sign-up and on sign-in requests whose username is an email address. A dashboard under **Security** > **Account Abuse Protection** shows activity per hashed user ID, including which recognized AI assistants act for which accounts._
 
 References: [Account Abuse Protection](https://developers.cloudflare.com/bots/account-abuse-protection/) and [Cloudflare Fraud Detection](https://blog.cloudflare.com/cloudflare-fraud-detection).
 
@@ -669,9 +739,19 @@ not (cf.worker.upstream_zone in {"" "your-zone.com"})
 
 Reference: [CF-Connecting-IP in Worker subrequests](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip-in-worker-subrequests).
 
+#### Hunt for Known ARTEX Defaults
+
+Agentic offensive frameworks leave default markers. [Microsoft](https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/) lists the ARTEX user agents `artex-enrich/*`, for its page title lookups, and `norma/*`, for its agents' built-in web fetch tool. [GTIG](https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks) saw ARTEX write files named `artex-probe-*`. A rule with the Log action turns these into an early warning:
+
+```text
+(lower(http.user_agent) contains "artex" or starts_with(lower(http.user_agent), "norma/") or lower(http.request.uri.path) contains "artex-probe")
+```
+
+> _**Note**: treat this as hunting, not protection. Microsoft notes that operators change these defaults to evade static rules, and there are hundreds of forks. Behavior-based rules, such as [rate limits that count failures](#rate-limit-login-failures-per-ja4), do the protecting. The Log action requires Enterprise; on other plans, filter [Security Analytics](https://developers.cloudflare.com/waf/analytics/security-analytics/) by the same conditions. For the wider picture, see [Defending Against Agentic AI Attacks with Cloudflare](/articles/defending-against-agentic-ai-attacks-cloudflare/)._
+
 #### Validate Rules before Deploying (Dry Run)
 
-The [Ruleset Engine](https://developers.cloudflare.com/ruleset-engine/) can validate a rule change before it is published. The dashboard does this automatically for Custom Rules and Rate Limiting Rules under **Security** > **Security rules**. With the [Rulesets API](https://developers.cloudflare.com/ruleset-engine/rulesets-api/), append the `dry_run=true` query parameter to any write operation (`POST`, `PUT`, `PATCH`, `DELETE`, at Zone or Account level) to run the same validation and authorization checks as the real request, without creating, updating, deleting, or publishing anything. Validation covers the expression syntax and the availability of fields, functions, and operators, the action and its parameters, phase compatibility, token permissions, plan entitlements, rule quotas, and resources referenced by the rule (for example a [Custom List](https://developers.cloudflare.com/waf/tools/lists/custom-lists/)).
+The [Ruleset Engine](https://developers.cloudflare.com/ruleset-engine/) can validate a rule change before it is published. The dashboard does this automatically for Custom Rules and Rate Limiting Rules under **Security** > **Security rules**, and for rules created or updated under **Rules** > **Overview**. With the [Rulesets API](https://developers.cloudflare.com/ruleset-engine/rulesets-api/), append the `dry_run=true` query parameter to any write operation (`POST`, `PUT`, `PATCH`, `DELETE`, at Zone or Account level) to run the same validation and authorization checks as the real request, without creating, updating, deleting, or publishing anything. Validation covers the expression syntax and the availability of fields, functions, and operators, the action and its parameters, phase compatibility, token permissions, plan entitlements, rule quotas, and resources referenced by the rule (for example a [Custom List](https://developers.cloudflare.com/waf/tools/lists/custom-lists/)).
 
 The API token needs the same [permission](https://developers.cloudflare.com/fundamentals/api/reference/permissions/) as the real change: **Zone** > **WAF** > **Edit**, scoped to the target Zone (or **Account** > **WAF** > **Edit** for account-level rulesets). The following example validates the intended WAF Custom Rules against the `http_request_firewall_custom` phase entry point of a Zone:
 
@@ -693,6 +773,8 @@ curl "https://api.cloudflare.com/client/v4/zones/$ZONE_ID/rulesets/phases/http_r
 ```
 
 A valid request returns `200` with `"result": null` (nothing was saved); operations that normally return `204` still do. An invalid request returns the same status code and error the real write would have produced, for example a `400` with the parsing error in `errors`, so you can fix the rule before it ever reaches production. `dry_run` only accepts `true` or `false`; any other value returns `400`.
+
+A dry run validates the change, not its effect: it doesn't tell you which requests the rule would match. Use the Log action, [Security Analytics](https://developers.cloudflare.com/waf/analytics/security-analytics/) or [Trace](https://developers.cloudflare.com/rules/trace-request/) for that. The parameter works in every Rulesets API phase, including Custom Error Rules and Transform Rules, with the token permission that phase requires.
 
 To validate a single new rule without touching the rest of the ruleset, first [get the entry point ruleset](https://developers.cloudflare.com/api/resources/rulesets/subresources/phases/methods/get/) to obtain its ID, then send the rule object to [`POST /zones/$ZONE_ID/rulesets/$RULESET_ID/rules?dry_run=true`](https://developers.cloudflare.com/api/resources/rulesets/subresources/rules/methods/create/).
 
@@ -716,7 +798,9 @@ Rate limiting is essential for protecting your application from brute-force atta
 
 Before choosing thresholds, use the [Request rate analysis](https://developers.cloudflare.com/waf/rate-limiting-rules/find-rate-limit/) tab in Security Analytics to see the request rate distribution per IP or JA3/JA4 fingerprint for the traffic you intend to limit – or start with the Log action and review the [Security Events](https://developers.cloudflare.com/waf/analytics/security-events/). A few things to keep in mind:
 
-- [Counters are kept per Cloudflare data center](https://developers.cloudflare.com/waf/rate-limiting-rules/request-rate/), not globally: the data center ID is a mandatory, hidden characteristic of every rule. A threshold is therefore enforced per data center, which matters most when the IP address is not part of the characteristics.
+- [Counters are kept per Cloudflare data center](https://developers.cloudflare.com/waf/rate-limiting-rules/request-rate/), not globally: the data center ID is a mandatory, hidden characteristic of every rule. A threshold is therefore enforced per data center, which matters most when the IP address is not part of the characteristics. When you create rules through the API, list `cf.colo.id` in `characteristics` explicitly; the dashboard adds it for you.
+- [Counting periods depend on the plan](https://developers.cloudflare.com/waf/rate-limiting-rules/#availability): up to 1 minute on Pro, 10 minutes on Business and 65,535 seconds on Enterprise. Automated attackers often send bursts and then pause, which keeps per-minute rates low, so pair a short window with a longer one where your plan allows it.
+- On Free, Pro and Business plans, rules with a challenge action can't set a duration: they challenge only requests above the rate (`mitigation_timeout` `0` in the API). Enterprise rules can challenge for a set duration.
 - A [custom counting expression](https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/#increment-counter-when) replaces, rather than extends, the rule expression, so repeat the matching conditions in it. Response fields (status code, response headers) are only available in the counting expression, and rules that use them send matching requests to the origin, bypassing the cache.
 - Rate limiting rules run after WAF Custom Rules, so a Skip rule that selects _All rate limiting rules_ bypasses them. The [Challenge Passage](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/challenge-passage/) does not apply to rate limiting rules.
 - Rate limit by IP alone only where one IP means one client. For CGNAT, mobile, and corporate proxy audiences, combine [_IP with NAT support_](https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/#use-cases-of-ip-with-nat-support) with another characteristic, or key on a session identifier (cookie, API key, JWT claim).
@@ -781,7 +865,48 @@ Counting only failed logins (`401`/`403` responses from the origin) means legiti
 
 > _**Note**: a [custom counting expression](https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/#increment-counter-when) does **not** automatically extend the rule expression, which is why the path and method are repeated in it. Without them, any `401`/`403` response on any URL would increment the counter._
 
+> _**Note**: where it's available, prefer the JA4 characteristic to JA3 Fingerprint. Browsers such as Chrome randomize the order of TLS extensions, which changes the JA3 hash between connections; JA4 sorts the extensions first. If your sign-in endpoint returns `422` for rejected credentials, add it to the counted status codes._
+
 Reference: [Protecting against credential stuffing](https://developers.cloudflare.com/waf/rate-limiting-rules/best-practices/#protecting-against-credential-stuffing) and [Find an appropriate rate limit](https://developers.cloudflare.com/waf/rate-limiting-rules/find-rate-limit/).
+
+#### Rate Limit Login Failures per JA4
+
+A tool that spreads its login attempts across many IP addresses still connects with the same TLS client. Counting failures per [JA4](https://developers.cloudflare.com/bots/additional-configurations/ja3-ja4-fingerprint/) fingerprint, without the IP address, catches it.
+
+Expression Preview:
+
+```text
+(http.request.uri.path eq "/login" and http.request.method eq "POST")
+```
+
+With the same characteristics: _JA4_
+
+Custom Counting Expression:
+
+```text
+(http.request.uri.path eq "/login" and http.request.method eq "POST" and http.response.code in {401 403 422})
+```
+
+For example, 10 failures per 10 minutes, then a Managed Challenge for 1 hour. The same rule through the [Rulesets API](https://developers.cloudflare.com/waf/rate-limiting-rules/create-api/), in the `http_ratelimit` phase:
+
+```json
+{
+  "description": "Login failures per JA4",
+  "expression": "(http.request.uri.path eq \"/login\" and http.request.method eq \"POST\")",
+  "action": "managed_challenge",
+  "ratelimit": {
+    "characteristics": ["cf.colo.id", "cf.bot_management.ja4"],
+    "counting_expression": "(http.request.uri.path eq \"/login\" and http.request.method eq \"POST\" and http.response.code in {401 403 422})",
+    "period": 600,
+    "requests_per_period": 10,
+    "mitigation_timeout": 3600
+  }
+}
+```
+
+> _**Note**: a JA4 fingerprint identifies client software, not a person, and popular browsers share fingerprints. That's why the rule counts failures only and challenges instead of blocking. Before you act on one specific fingerprint, check its [JA4 Signals](https://developers.cloudflare.com/bots/additional-configurations/ja3-ja4-fingerprint/signals-intelligence/) in Security Analytics: a low `browser_ratio_1h` or a high `heuristic_ratio_1h` points to automation. JA4 Signals can't be used in rule expressions. Attackers can change their fingerprint by switching TLS libraries, so a list of fingerprints ages quickly; a rate limit keyed on JA4 adapts to whatever fingerprint shows up. Requires Enterprise Bot Management and Advanced Rate Limiting._
+
+Reference: [JA3/JA4 fingerprint](https://developers.cloudflare.com/bots/additional-configurations/ja3-ja4-fingerprint/) and [Rate limiting parameters](https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/).
 
 #### Rate Limit Suspicious Logins
 
@@ -933,6 +1058,16 @@ With the same characteristics: _Header value of_: `x-api-key` (or `authorization
 
 > _**Note**: header names must be lowercase when used via the API. Requests without the header fall into their own counter, which is why the expression checks for its presence; unauthenticated requests are better handled by a separate rule keyed on IP. The identifier can also be a cookie, a query parameter, a JSON body field, or a [JWT claim](https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/#requirements-for-using-claims-inside-a-json-web-token-jwt)._
 
+With [JWT Validation](#enforce-jwt-validation), count per verified user instead, so a stolen token is limited however many IP addresses use it. Use the _Custom_ characteristic:
+
+```text
+lookup_json_string(http.request.jwt.claims["<TOKEN_CONFIGURATION_ID>"][0], "sub")
+```
+
+Only valid tokens populate the claims, so pair this rule with one that rejects missing or invalid tokens.
+
+For APIs in API Shield, [Volumetric Abuse Detection](https://developers.cloudflare.com/api-shield/security/volumetric-abuse-detection/) recommends a per-session threshold for each saved endpoint, based on seven days of your own traffic.
+
 Reference: [Protecting REST APIs](https://developers.cloudflare.com/waf/rate-limiting-rules/best-practices/#protecting-rest-apis).
 
 #### Rate Limit Clients Generating Errors
@@ -953,7 +1088,15 @@ Custom Counting Expression:
 (http.host eq "www.example.com" and not cf.bot_management.verified_bot and http.response.code in {403 404})
 ```
 
-Apply a Managed Challenge once, for example, more than 20 errors are counted within 1 minute. Since the rule expression is broader than the counting expression, all subsequent requests from that client to the hostname are challenged, not only the erroring ones. Tune the threshold to your application: single-page applications and sites with many broken links generate legitimate `404`s, and crawlers are excluded via `cf.client.bot` / `cf.bot_management.verified_bot` for the same reason.
+Apply a Managed Challenge once, for example, more than 20 errors are counted within 1 minute. Since the rule expression is broader than the counting expression, all subsequent requests from that client to the hostname are challenged, not only the erroring ones. Tune the threshold to your application: single-page applications and sites with many broken links generate legitimate `404`s, and crawlers are excluded via `cf.client.bot` / `cf.bot_management.verified_bot` for the same reason. With Enterprise Bot Management, key the rule on _JA4_ instead of _IP_ to catch a scanner that rotates IP addresses.
+
+Patient probing stays under per-minute limits. On Enterprise, add an hourly error budget per session for authenticated APIs, for example 100 errors per hour per session cookie:
+
+```text
+(starts_with(http.request.uri.path, "/api/") and len(http.request.cookies["session_id"]) gt 0 and http.response.code in {400 401 403 404 422})
+```
+
+Use this as the counting expression, with `(starts_with(http.request.uri.path, "/api/"))` as the rule expression, _Cookie value of_ `session_id` as the characteristic and a period of 1 hour. The `len()` check keeps requests without a session out of one shared counter. See [Cookie-based Rate Limiting](#cookie-based-rate-limiting) for the companion rule that blocks requests with more than one value for the cookie.
 
 > _**Note**: because the counting expression uses a response field, requests matching the rule expression are sent to the origin and bypass the cache. On static-heavy hostnames, narrow the rule expression (i.e. `and not starts_with(http.request.uri.path, "/assets/")`, or `and not cf.bot_management.static_resource` with Bot Management) to limit the cache impact._
 
@@ -1080,13 +1223,85 @@ Verify that there's always a valid and active [Edge Certificate](https://develop
 
 Moreover, enabling [HTTP/2](https://developers.cloudflare.com/speed/optimization/protocol/http2/), [HTTP/3](https://developers.cloudflare.com/speed/optimization/protocol/http3/) (QUIC), and [HTTP/2 to Origin](https://developers.cloudflare.com/speed/optimization/protocol/http2-to-origin/) are performance-related features, but also good for improved security.
 
+#### Require Post-Quantum Key Agreement on Sensitive Paths
+
+The [`cf.tls_client_key_exchange_group`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.tls_client_key_exchange_group/) field reports the TLS key exchange group the client negotiated with Cloudflare: `X25519MLKEM768` for the [hybrid post-quantum key agreement](https://developers.cloudflare.com/ssl/post-quantum-cryptography/#hybrid-key-agreement), or a classical group such as `X25519` or `P-256`. It works in WAF Custom Rules and Request Header Transform Rules.
+
+Expression Preview (block sign-in requests that did not use post-quantum key agreement):
+
+```text
+(http.request.uri.path eq "/login" and not cf.tls_client_key_exchange_group in {"X25519MLKEM768"})
+```
+
+> _**Note**: enforce this only where you control the clients, such as admin panels, internal tools or your own mobile apps, and start with the Log action. Older browsers, many HTTP libraries and TLS-inspecting proxies still negotiate classical groups. The field describes only the connection to Cloudflare, so a classical value doesn't prove the client lacks post-quantum support. It isn't a bot signal either: Go, for example, has negotiated `X25519MLKEM768` by default since Go 1.24. To measure adoption before enforcing, copy the field into a request header for your origin logs with a Request Header Transform Rule, or use the `ClientTLSKeyExchangeGroup` field in [Logpush](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/zone/http_requests/) and Log Explorer._
+
+Reference: [Client TLS key exchange group now available in Rulesets](https://developers.cloudflare.com/changelog/post/2026-12-11-tls-client-key-exchange-group/).
+
 ---
 
 ### **Branding**
 
 In case that branding is important to you and your business, you are able to use and configure [Custom Errors](https://developers.cloudflare.com/rules/custom-errors/).
 
-Additionally, for the Cloudflare WAF, you are able to [configure a custom response for blocked requests](https://developers.cloudflare.com/waf/custom-rules/create-dashboard/#configure-a-custom-response-for-blocked-requests).
+Additionally, for the Cloudflare WAF, you are able to [configure a custom response for blocked requests](https://developers.cloudflare.com/waf/custom-rules/create-dashboard/#configure-a-custom-response-for-blocked-requests). Keep it short and generic, and use the same one across rules: a distinctive message tells an attacker, or an agent, which rule it hit and what to change.
+
+#### Serve Generic Error Responses
+
+Stack traces, SQL errors, framework messages and internal paths tell an attacker what to try next, and AI agents read every response. The FBI recommends keeping them out of unauthenticated responses. [Custom Error Rules](https://developers.cloudflare.com/rules/custom-errors/#custom-error-rules) replace the body of error responses (status `400` and above) before they reach the client. The first matching rule wins, and zone-level rules take priority over account-level ones.
+
+Custom Error Rules also apply to responses that Cloudflare's security features generate: the WAF block page, custom block and rate limiting responses, and challenge pages. A rule that replaces a challenge page must include the `::CF_WIDGET_BOX::` placeholder, or the challenge breaks. Unless you mean to change them, exclude them with [`cf.response.error_type`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.response.error_type/), as all three rules below do. In the dashboard, the _All incoming requests_ option already leaves Cloudflare's block and challenge actions alone; a custom filter expression doesn't.
+
+API errors return the same small JSON body and keep their status code. `::RAY_ID::` is replaced with the request's Ray ID, so your team can still find the full error in the logs:
+
+```json
+{
+  "ref": "generic_api_errors",
+  "description": "Generic API errors",
+  "expression": "(starts_with(http.request.uri.path, \"/api/\") and http.response.code ge 400 and not cf.response.error_type in {\"managed_challenge\" \"iuam\" \"legacy_challenge\" \"country_challenge\" \"waf\" \"ratelimit\" \"ip_ban\"})",
+  "action": "serve_error",
+  "action_parameters": {
+    "content": "{\"error\": \"request_failed\", \"reference\": \"::RAY_ID::\"}",
+    "content_type": "application/json"
+  }
+}
+```
+
+Admin paths return the same `404` whether a page is missing, forbidden or broken, so nobody can tell which paths exist:
+
+```json
+{
+  "ref": "admin_paths_look_missing",
+  "description": "Admin errors look like 404",
+  "expression": "(starts_with(http.request.uri.path, \"/admin\") and http.response.code in {401 403 404 500} and not cf.response.error_type in {\"managed_challenge\" \"iuam\" \"legacy_challenge\" \"country_challenge\" \"waf\" \"ratelimit\" \"ip_ban\"})",
+  "action": "serve_error",
+  "action_parameters": {
+    "content": "<!doctype html><title>Not found</title><h1>Page not found</h1>",
+    "content_type": "text/html",
+    "status_code": 404
+  }
+}
+```
+
+Every other error gets one branded page, stored as a [custom error asset](https://developers.cloudflare.com/rules/custom-errors/#custom-error-assets) named `generic_error_page`:
+
+```json
+{
+  "ref": "generic_site_errors",
+  "description": "Generic site errors",
+  "expression": "(http.response.code ge 400 and not cf.response.error_type in {\"managed_challenge\" \"iuam\" \"legacy_challenge\" \"country_challenge\" \"waf\" \"ratelimit\" \"ip_ban\"})",
+  "action": "serve_error",
+  "action_parameters": {
+    "asset_name": "generic_error_page",
+    "content_type": "text/html"
+  }
+}
+```
+
+Deploy them in this order to the `http_custom_errors` phase, and [dry-run](#validate-rules-before-deploying-dry-run) the request first.
+
+> _**Note**: sign-up forms, mobile apps and partner integrations often read validation messages from `400` or `422` responses. Exclude those paths, or keep their messages and strip only the technical details at the origin. Custom Error Rules can't hide whether an account exists: return the same response for an unknown username and a wrong password in the application itself. Inline content can be up to 10 KB. Custom Errors are available on paid plans. Fix verbose errors at the origin too._
+
+Reference: [Custom Errors parameters](https://developers.cloudflare.com/rules/custom-errors/reference/parameters/) and [Example rules](https://developers.cloudflare.com/rules/custom-errors/example-rules/).
 
 ---
 
@@ -1259,6 +1474,25 @@ There's a variety of different ways and options explained on the Developer Docum
 
 Additionally, review and enable the [available Managed Transforms](https://developers.cloudflare.com/rules/transform/managed-transforms/reference/) options to add some bot protection headers, remove "X-Powered-By” headers, or even create your own Content Security Policy (CSP) with the [Transform Rules](https://developers.cloudflare.com/rules/transform/).
 
+The Managed Transform removes only `X-Powered-By`. Other headers that reveal the stack, such as `X-AspNet-Version` and `X-AspNetMvc-Version`, need a [Response Header Transform Rule](https://developers.cloudflare.com/rules/transform/response-header-modification/):
+
+```json
+{
+  "description": "Strip technology headers",
+  "expression": "true",
+  "action": "rewrite",
+  "action_parameters": {
+    "headers": {
+      "x-powered-by": { "operation": "remove" },
+      "x-aspnet-version": { "operation": "remove" },
+      "x-aspnetmvc-version": { "operation": "remove" }
+    }
+  }
+}
+```
+
+> _**Note**: Cloudflare also uses [automatic key exchange to origins](https://developers.cloudflare.com/ssl/origin-configuration/automatic-key-exchange/), and prefers the post-quantum `X25519MLKEM768` hybrid key agreement when the origin supports it._
+
 Reference: [Encryption modes](https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/).
 
 ---
@@ -1319,7 +1553,7 @@ To effectively mitigate bot traffic, consider the following (non-exhaustive) lay
 - For APIs, implement a positive security model with [API Shield](https://developers.cloudflare.com/api-shield/), including [Schema Validation](https://developers.cloudflare.com/api-shield/security/schema-validation/) and [Sequence Mitigation](https://developers.cloudflare.com/api-shield/security/sequence-mitigation/).
   - Alternatively, one can use [Sequence Rules](https://developers.cloudflare.com/bots/additional-configurations/sequence-rules/) (or also called _Cookie-based Sequences_) to track and enforce the order of requests a user has made and the time between requests.
 - [Caching](https://developers.cloudflare.com/cache/concepts/default-cache-behavior/) anything possible (non-user-specific content) can also help reduce the load and resources of the origin servers.
-- Cloudflare is gradually rolling out Fraud Detection features, such as [disposable email checks](https://blog.cloudflare.com/cloudflare-security-posture-management/).
+- [Account Abuse Protection](https://developers.cloudflare.com/bots/account-abuse-protection/) (Early Access for Bot Management Enterprise) adds disposable email checks, bulk account creation detection and a per-account investigation dashboard. See [Mitigate Disposable Emails on SignUps](#mitigate-disposable-emails-on-signups).
 - Additional bot-related configurations can be adjusted by Cloudflare's Bot Team on a case-by-case basis when talking to the Support Team.
 
 Some additional interesting methods include:

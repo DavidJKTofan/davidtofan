@@ -41,3 +41,6 @@ worker-startup.cpuprofile
 .deps-update/
 /.claude
 /bundled
+
+# local research and source material, never published or committed
+/research

@@ -1,18 +1,22 @@
 ---
 title: "Defending Against Agentic AI Attacks with Cloudflare"
 date: 2026-12-05
+modified: 2026-12-13
 description: "How a layered Cloudflare architecture and an evidence-grounded agentic SecOps harness help blue teams defend against ARTEX-style AI attacks."
 tags: ["application security", "artificial intelligence", "zero trust", "cloudflare"]
 type: "article"
 ---
 
-In November 2026, three reports landed within days of each other:
+In November 2026, four reports landed within days of each other:
 
+- The FBI released a [FLASH on the ARTEX autonomous penetration testing framework](https://www.ic3.gov/CSA/2026/261113.pdf) (FLASH-20261113-001), with indicators, observed attack characteristics and recommendations.
 - Microsoft Threat Intelligence published [what defenders need to know about ARTEX](https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/), an open-source agentic AI framework now used by state-sponsored and financially motivated threat actors.
 - CISA issued an alert on [defending against agentic offensive frameworks (AOFs)](https://www.cisa.gov/news-events/alerts/2026/11/30/defending-against-malicious-use-agentic-offensive-frameworks) such as ARTEX, Cairn, PentAGI, HexStrike and Cyber Strike AI.
 - Cloudflare's Cloudforce One described how [AI penetration testing orchestrators](https://blog.cloudflare.com/adapting-to-ai-penetration-testing-orchestrators/) are already scanning Cloudflare customers at scale.
 
-The three agree on a reassuring point: these frameworks bring no new attack techniques. ARTEX chains the reconnaissance, injection, credential and lateral-movement techniques defenders already know. What changes is tempo and _creativity_. In Microsoft's words, _"the most reliable and durable signal of ARTEX activity is behavioral"_ – many varied requests in a short time, retries of the same technique, and next-stage actions at machine speed.
+A month earlier, Google Threat Intelligence Group (GTIG) and Mandiant had documented the first intrusions in [ARTEX and Friends: Enter Agentic Offensive Frameworks](https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks), and Microsoft had tied ARTEX to a [supply chain compromise of a ConnectWise application](https://www.microsoft.com/en-us/security/blog/2026/10/21/storm-0940-uses-artex-agentic-ai-connectwise-supply-chain-compromise/).
+
+The November reports agree on a reassuring point: these frameworks bring no new attack techniques. ARTEX chains the reconnaissance, injection, credential and lateral-movement techniques defenders already know. What changes is tempo and _creativity_. In Microsoft's words, _"the most reliable and durable signal of ARTEX activity is behavioral"_ – many varied requests in a short time, retries of the same technique, and next-stage actions at machine speed.
 
 For a blue team, that changes two things:
 
@@ -35,6 +39,7 @@ It deliberately doesn't repeat individual rule expressions. Those live in [Gener
 - **Same techniques, machine speed.** ARTEX and similar frameworks automate known attacks. The durable signal is behavior, not user agents or signatures.
 - **Know your clients first.** Browsers can run client-side checks with [Turnstile](https://developers.cloudflare.com/turnstile/) and [Precursor](https://developers.cloudflare.com/cloudflare-challenges/precursor/). Mobile apps and APIs prove themselves with attestation-backed JWTs, which [API Shield JWT Validation](https://developers.cloudflare.com/api-shield/security/jwt-validation/) checks at the edge.
 - **Combine edge signals.** Bot score, JA4, WAF Attack Score, [attack signatures](https://blog.cloudflare.com/attack-signature-detection/), leaked credentials and schema violations feed WAF custom, rate limiting, JWT, managed and response rules. [Snippets and Workers](https://developers.cloudflare.com/rules/snippets/when-to-use/) take over where rules end.
+- **Give agents less to learn.** Keep API specs, source maps and diagnostic endpoints off the Internet, and replace detailed errors with generic ones. Agents read every response to plan the next request.
 - **Let the origin act.** Forward signals such as `Exposed-Credential-Check` via [Transform Rules](https://developers.cloudflare.com/rules/transform/), so the application can force a password reset or require step-up authentication.
 - **Gate internal tools by identity.** Admin panels belong behind [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/), so anonymous traffic never reaches their login page.
 - **Automate the defense, keep a human in charge.** A harness on Workers, Workflows and Durable Objects collects evidence and proposes narrow changes. The AI model sees only evidence, and only a separate broker Worker holds API tokens. Each change is dry-run and needs a signed approval before it deploys in Log mode, which needs an Enterprise plan.
@@ -63,6 +68,41 @@ The techniques are familiar:
 - reading `.env` files and keys
 - lateral movement and privilege escalation in identity and cloud environments
 
+### What the FBI Reported
+
+The [FBI FLASH](https://www.ic3.gov/CSA/2026/261113.pdf) of November 13 (TLP:CLEAR) adds the scale and the pattern to look for:
+
+- **Reach.** Malicious actors have used ARTEX since at least August 2026 against financial services, government, technology, defense, semiconductor, energy, healthcare, manufacturing, telecommunications and legal organizations.
+- **Impact.** One campaign against South Korean financial institutions exfiltrated personal information on about 67,000 people. A supply chain compromise affecting ConnectWise Cloud Backup customers led to attempted sign-ins to more than 2,250 downstream tenants.
+- **Availability.** Forks, localized versions, archived copies and a commercial edition, ARTEX PRO, keep the framework in circulation. Researchers found more than 1,600 publicly exposed ARTEX consoles in early November.
+- **Peripheral systems.** The FBI asks organizations to inventory every internet-facing application, including partner and supplier portals, mobile backends, employee and sales-support apps, legacy services, third-party integrations and apps that individual business units created.
+- **Attack characteristics.** Compressed bursts of activity, high volumes of failed attempts with iterative, incremental changes, sub-agents overwriting each other or sending duplicate requests, and mass notification or email broadcasts from compromised applications.
+- **Indicators age.** The FBI warns that the IP addresses it lists may since have been reassigned to benign services. Corroborate them with current telemetry before blocking.
+- **Reporting.** In the US, report suspected ARTEX activity to a local FBI field office or to IC3 at [ic3.gov](https://www.ic3.gov/).
+
+Microsoft's [October analysis](https://www.microsoft.com/en-us/security/blog/2026/10/21/storm-0940-uses-artex-agentic-ai-connectwise-supply-chain-compromise/) of Storm-0940, the actor it holds responsible for the ConnectWise compromise, shows the volume. One automated password spray produced more than 151,000 failed sign-ins and peaked at 2,900 failures per minute. That spray targeted Microsoft Entra ID, not an application behind Cloudflare, but your own sign-in endpoints can face the same rate.
+
+### What Incident Responders Saw
+
+[GTIG and Mandiant](https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks) describe ARTEX intrusions from their own incident response work and from Wiz Research's tracking of one campaign. GTIG calls that campaign UNC7228 and notes that it overlaps with Microsoft's Storm-0940.
+
+- **Seconds, not hours.** ARTEX ran its commands in bursts of about 2 to 25 seconds. The actor Wiz tracks typically went from a first compromised account to deep access in about four hours, and once in 15 minutes.
+- **Errors are feedback.** In one intrusion, ARTEX sent more than 500 requests for file names and extensions and used the 200 and 403 responses to learn what the server would serve. Stack traces and SQL errors tell the agent what to try next within seconds.
+- **Legitimate features, abused.** ARTEX turned an application's SQL API into a JSP web shell by pointing the MySQL general log at a public folder. It set a writable `is_admin` flag to create admin accounts, and made a notification system email more than 1,300 internal users.
+- **Control planes and keys.** Operators handed ARTEX stolen credentials. It used them against cloud and deployment control planes, such as Azure App Service's Kudu (SCM) APIs, and tested AWS permissions with `DryRun` calls.
+- **Everyday services for command and control.** ARTEX used curl to fetch scripts from, and post results to, 491 rotating webhook.site URLs.
+- **Names to hunt.** Look for accounts with `ArtexProbe` in the name and for `artex-probe-*` strings. Besides ARTEX, GTIG covers forks such as ScopeWeaver and ARTEX PRO, and the PentAGI framework.
+
+GTIG's remediation guidance has five layers:
+
+1. protect control planes
+2. restrict identities and keys
+3. harden configurations and reduce attack paths
+4. protect applications against abuse of their legitimate features
+5. detect changes in behavior and volume
+
+GTIG also expects multi-agent operations that need little human input within one to three months of its October 30 post, and sophisticated, fully autonomous ones within three to six months.
+
 ### What Cloudflare Sees
 
 Cloudforce One's [Modern Security Model](https://blog.cloudflare.com/adapting-to-ai-penetration-testing-orchestrators/) post adds the view from Cloudflare's network:
@@ -70,7 +110,8 @@ Cloudforce One's [Modern Security Model](https://blog.cloudflare.com/adapting-to
 - **Many frameworks at once.** More than 50 framework families attempted to scan Cloudflare customers in the three days before the post, from IP addresses that now number in the thousands.
 - **A "hydra effect".** The original ARTEX repository was taken down on October 8, but its code lives on in more than 12,000 repositories and several hundred unique forks.
 - **Fast growth.** Daily requests from AI pentest tools grew about 30x after October 1. As of November 12, ARTEX and its forks made up more than 60% of known orchestrators.
-- **Mundane entry points.** In the incidents Cloudforce One responded to, attackers got in through static, non-expiring CI/CD tokens and an account-level API token without IP restrictions. Once inside, they deployed their own Worker scripts named `artex-*`.
+- **Mundane entry points.** In the incidents Cloudforce One responded to, attackers got in through static, non-expiring CI/CD tokens and an account-level API token without IP restrictions. In one incident, ARTEX then created Worker scripts named `artex-*`, `artex-pgrecon-*`, `artex-pgw-*` and `artex-do-*`, sent more than 69 requests per minute across the account and made 400 database dump requests in an hour.
+- **Side doors and path tricks.** The post names internal admin panels, `/actuator` diagnostic endpoints, remote gateways and diagnostic heap dumps as targets, along with path variations such as `//front-door//back-room/` that try to slip past path-based rules.
 - **Data leaves with ordinary tools.** For incident responders hunting ARTEX, Cloudforce One [suggests](https://x.com/Cloudforce_One/status/2129313199094972602) also looking for outbound requests with `boto` (the AWS SDK for Python) and `rclone` user agents. Both tools copy data to cloud storage, so these requests leave your servers instead of arriving at your zone. See [Watch Outbound Traffic Too](#watch-outbound-traffic-too).
 
 [CISA](https://www.cisa.gov/news-events/alerts/2026/11/30/defending-against-malicious-use-agentic-offensive-frameworks) reaches the same conclusion: AOFs increase the speed and scale of intrusions, not the set of techniques. Its "Actions to Take" have three parts: reduce exposure, improve detection of automated intrusions, and rehearse incident response.
@@ -79,14 +120,18 @@ Cloudforce One's [Modern Security Model](https://blog.cloudflare.com/adapting-to
 
 | **WHAT AOFS DO** | **WHAT IT MEANS** | **WHERE CLOUDFLARE HELPS** |
 | --- | --- | --- |
-| Many varied requests in a short time | Rules that judge one request at a time miss the pattern, so count behavior per client | Rate limiting by JA4, session or JWT claim; bot score; Precursor |
+| Many varied requests in a short time, then pauses while the model plans | Rules that judge one request at a time miss the pattern, and per-minute limits miss the pauses | Rate limiting by JA4, session or JWT claim over 10-minute and hourly windows; bot score; JA4 Signals; Precursor |
 | Retry variations of the same technique | Exact-match signatures get fuzzed around | Attack Score, Attack Signature Detection, positive security with Application Profiles |
+| Download API specs, source maps and diagnostic endpoints, then call routes directly | A published map lets the agent skip normal user flows | Rules that block public specs and `/actuator`; API Shield Discovery and sequence mitigation |
 | Exploit well-known flaws, upload web shells | Fundamentals still work, if they run in Block mode | WAF managed rules, malicious uploads detection, schema validation |
 | Password spraying and brute force | Credential hygiene decides the outcome | Leaked credentials detection, rate limiting, Turnstile, origin-side resets |
 | Hunt for `.env` files, keys and tokens | Anything exposed will be found and used | Sensitive-path rules, response rules, scoped and expiring API tokens |
 | Move laterally after a foothold | Broad network access turns one bug into a breach | Access, the identity-gated edge, Tunnel, Gateway |
-| Copy data out with `boto` and `rclone` | Inbound rules never see it, because the requests leave your network | Gateway egress policies and HTTP logs |
-| Default user agents `artex-enrich/*` and `norma/*` | Useful for hunting today, trivial to change | Hunt on them, but don't build your defense on them |
+| Learn from error messages and block responses | Stack traces, SQL errors and rule-specific messages tell the agent what to try next | Custom error rules that replace error details; one generic block response; rate limiting on error responses |
+| Abuse legitimate features: bulk email, admin flags, password resets | Each request looks valid, so signatures don't fire | Rate limiting on high-impact endpoints; Access in front of admin functions |
+| Create accounts in bulk, enumerate users, read records one by one | Identity flows and lookups look valid one request at a time | Account Abuse Protection; Turnstile; per-session limits on record lookups; the same response for known and unknown accounts |
+| Send data out with `boto`, `rclone` or webhook services | Inbound rules never see it, because the requests leave your network | Gateway egress policies and logs |
+| Default names: user agents `artex-enrich/*` and `norma/*`, `artex-*` Workers, `ArtexProbe` accounts | Useful for hunting today, trivial to change | Hunt on them, but don't build your defense on them |
 
 Microsoft sums up the defense in three parts: reduce internet-facing exposure, secure credentials and secrets, and limit lateral movement paths. The rest of this article maps that to Cloudflare, layer by layer.
 
@@ -235,13 +280,15 @@ For native apps and APIs, every request should carry proof that it comes from yo
 1. **Attest the app.** The app uses its platform's attestation service, [Apple App Attest](https://developer.apple.com/documentation/devicecheck) or [Google Play Integrity](https://developer.android.com/google/play/integrity). Your authentication backend issues tokens only to attested installs.
 2. **Issue short-lived JWTs.** Your backend or identity provider signs JWTs with a short lifetime and only the [claims](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/?field-category=JWT+validation) you need, such as subject, audience, and a device or attestation claim.
 3. **Validate at the edge.** [API Shield JWT Validation](https://developers.cloudflare.com/api-shield/security/jwt-validation/) checks every request against your JSON Web Key Set (JWKS).
-   - WAF custom rules then act on the validation results (`cf.api_gateway.tokens.presented` and `cf.api_gateway.tokens.valid`), and on the verified claims in `http.request.jwt.claims`.
+   - WAF custom rules then act on the validation results (`cf.api_gateway.tokens.presented` and `cf.api_gateway.tokens.valid`), and on the verified claims in `http.request.jwt.claims`. A request that presents a broken token is a strong signal: real clients rarely send one, while tools testing forged or replayed tokens do. See [Enforce JWT Validation](/articles/cloudflare-l7-security-recommendations/#enforce-jwt-validation).
    - Rate limiting rules can [count by a JWT claim](https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/#requirements-for-using-claims-inside-a-json-web-token-jwt), so limits follow the user instead of a shared mobile-carrier IP. See [User-Specific JWT Claim Mitigation](/articles/cloudflare-l7-security-recommendations/#user-specific-jwt-claim-mitigation) and [Rate Limit API Clients by Key or Token](/articles/cloudflare-l7-security-recommendations/#rate-limit-api-clients-by-key-or-token).
 
 Then add:
 
 - **mTLS, optionally.** For apps and IoT devices you control, [client certificates](https://developers.cloudflare.com/ssl/client-certificates/configure-your-mobile-app-or-iot-device/) add a second proof at the transport level. See [Mutual TLS Authentication](/articles/cloudflare-l7-security-recommendations/#mutual-tls-authentication).
 - **Positive security.** [Schema validation](https://developers.cloudflare.com/api-shield/security/schema-validation/) and learned [Application Profiles](https://developers.cloudflare.com/waf/detections/application-profiles/) flag requests that don't match how the API is used. That is exactly the kind of variation an agent produces while probing. See [Enforce a Positive Security Model with Application Profiles](/articles/cloudflare-l7-security-recommendations/#enforce-a-positive-security-model-with-application-profiles) and the [announcement](https://blog.cloudflare.com/application-profiles/).
+- **No public map.** Agents download OpenAPI specs, Swagger UI and source maps, then call the high-value routes they describe directly. Don't serve them to the Internet unless a partner needs them. See [Block Public API Specs and Diagnostic Endpoints](/articles/cloudflare-l7-security-recommendations/#block-public-api-specs-and-diagnostic-endpoints).
+- **Expected order of calls.** [Sequence mitigation](https://developers.cloudflare.com/api-shield/security/sequence-mitigation/) (closed beta, Enterprise) enforces the normal order of requests in sensitive flows, for example sign in, read the account, then change it. An agent working from a downloaded spec tends to skip straight to the last step.
 - **Fingerprints as signals, not identities.** Allowing your own app by its TLS fingerprint is tempting. Cloudflare's documentation [cautions against relying on it](https://developers.cloudflare.com/bots/concepts/feedback-loop/#recommendations-after-submitting-a-false-positive) for apps that may be abused. Treat JA3 and JA4 as signals, not proof.
 
 ### Browsers: Client-Side Signals with Turnstile and Precursor
@@ -253,6 +300,11 @@ Browsers can prove more about themselves. An agent driving a headless browser ha
 - **Always validate server-side.** Check every token on your server with [Siteverify](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/).
 - **Pre-clearance.** With [pre-clearance](https://developers.cloudflare.com/cloudflare-challenges/concepts/clearance/#pre-clearance-support-in-turnstile), a solved widget also issues a `cf_clearance` cookie. WAF rules on the same zone can then trust that session.
 - **WebViews.** Turnstile also [runs inside mobile WebViews](https://developers.cloudflare.com/turnstile/get-started/mobile-implementation/), which helps hybrid apps.
+
+**[Account Abuse Protection](https://developers.cloudflare.com/bots/account-abuse-protection/)** (Early Access for Bot Management Enterprise customers) watches sign-in and sign-up endpoints labeled `cf-log-in` and `cf-sign-up`.
+
+- **Detections.** It flags bulk account creation and disposable email domains, with fields you can use in rules. See [Mitigate Disposable Emails on SignUps](/articles/cloudflare-l7-security-recommendations/#mitigate-disposable-emails-on-signups).
+- **Investigation.** A dashboard shows activity per hashed user ID, including which recognized AI assistants sign in or sign up on behalf of which accounts.
 
 **[Precursor](https://developers.cloudflare.com/cloudflare-challenges/precursor/)** goes further. Instead of a single check, its script collects client-side signals continuously across the session.
 
@@ -309,7 +361,8 @@ Cloudflare evaluates every request against a set of [detections](https://develop
 
 | **SIGNAL** | **EXAMPLE FIELDS** | **WHY IT MATTERS HERE** |
 | --- | --- | --- |
-| [Bot score](https://developers.cloudflare.com/bots/concepts/bot-score/), [detection IDs](https://developers.cloudflare.com/bots/additional-configurations/detection-ids/) and [JA4](https://developers.cloudflare.com/bots/additional-configurations/ja3-ja4-fingerprint/) | `cf.bot_management.score`, `cf.bot_management.detection_ids`, `cf.bot_management.ja4` | Identifies automation, and gives a client key that stays stable when the IP rotates |
+| [Bot score](https://developers.cloudflare.com/bots/concepts/bot-score/), [detection IDs](https://developers.cloudflare.com/bots/additional-configurations/detection-ids/) and [JA4](https://developers.cloudflare.com/bots/additional-configurations/ja3-ja4-fingerprint/) | `cf.bot_management.score`, `cf.bot_management.detection_ids`, `cf.bot_management.ja4` | Identifies automation, and gives a client key that stays stable when the IP rotates. [JA4 Signals](https://developers.cloudflare.com/bots/additional-configurations/ja3-ja4-fingerprint/signals-intelligence/), such as `browser_ratio_1h`, describe a fingerprint across Cloudflare's network. Use them in Security Analytics, logs and Workers; rule expressions can't reference them |
+| [Account Abuse Protection](https://developers.cloudflare.com/bots/account-abuse-protection/) | `cf.fraud_detection.disposable_email`, `cf.fraud.detection_ids` | Flags throwaway sign-ups and bulk account creation |
 | [Attack Score](https://developers.cloudflare.com/waf/detections/attack-score/) | `cf.waf.score`, `cf.waf.score.class` | Machine-learning scoring that generalizes across payload variations, a good match for agents that retry variants |
 | [Attack Signature Detection](https://developers.cloudflare.com/waf/detections/attack-signature-detection/) | `cf.waf.signature.request.categories`, `cf.waf.signature.request.confidence` | Runs every signature on every request, so detection no longer depends on [choosing log or block](https://blog.cloudflare.com/attack-signature-detection/) |
 | [Leaked credentials](https://developers.cloudflare.com/waf/detections/leaked-credentials/) | `cf.waf.credential_check.password_leaked`, `cf.waf.credential_check.username_and_password_leaked` | Exposes password spraying and credential stuffing that use known-leaked secrets |
@@ -329,16 +382,26 @@ Each rule type answers a different question:
 - **[Rate limiting rules](https://developers.cloudflare.com/waf/rate-limiting-rules/)** are where behavioral detection happens.
   - They can [count](https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/) by IP, JA4, header, cookie, JWT claim and other characteristics.
   - A counting expression can include response codes. That turns one of the hunting heuristics, many 4xx responses from one client in a minute, into an enforceable rule. See [Rate Limit Clients Generating Errors](/articles/cloudflare-l7-security-recommendations/#rate-limit-clients-generating-errors).
+  - Count over longer windows too. Agents pause between bursts while the model plans, which keeps per-minute rates low; 10-minute and hourly windows catch the total. Business plans count over up to 10 minutes, Enterprise up to 65,535 seconds.
   - Complexity-based rate limiting lets the origin assign a cost to each request.
+  - Put limits on high-impact endpoints too: those that send email or notifications, reset passwords, change users and roles, or return customer records. GTIG saw ARTEX abuse exactly these features, with requests that each looked valid. The FBI recommends alerting on sequential lookups and unusually high numbers of records accessed per session.
+  - For APIs, [Volumetric Abuse Detection](https://developers.cloudflare.com/api-shield/security/volumetric-abuse-detection/) recommends a per-session threshold for each saved endpoint, based on your own traffic.
 - **[API Shield JWT Validation](https://developers.cloudflare.com/api-shield/security/jwt-validation/)** and [schema validation](https://developers.cloudflare.com/api-shield/security/schema-validation/) enforce the positive security model for APIs.
 - **[WAF managed rules](https://developers.cloudflare.com/waf/managed-rules/)** cover known vulnerabilities, and Cloudflare keeps them updated. Run them in `Default` or `Block` action mode once tuned. For a [fresh CVE](https://developers.cloudflare.com/waf/change-log/), they are often your fastest compensating control.
 - **[Response custom rules](https://developers.cloudflare.com/waf/response-firewall/)** run in the response phase, `http_response_firewall_custom`. They act on what the origin returns before it reaches the client.
 - **[Sensitive Data Detection](https://developers.cloudflare.com/waf/managed-rules/reference/sensitive-data-detection/)** flags sensitive data in responses. That matters when an agent is hunting for exposed secrets.
+- **[Custom error rules](https://developers.cloudflare.com/rules/custom-errors/)** replace error responses, including the origin's, with content you define. A generic body for 4xx and 5xx errors keeps stack traces and SQL errors from an agent that learns from them. Fix verbose errors at the origin too.
+  - They also replace Cloudflare's own WAF block pages, rate limiting responses and challenge pages, unless the expression excludes them with `cf.response.error_type`. A replaced challenge page breaks unless it keeps the challenge placeholder.
+  - Use one short, generic custom response across your block rules for the same reason. A distinctive message tells an agent which rule it hit and what to change.
 
-Rule-by-rule examples, including expressions, are in the [WAF Custom Rules](/articles/cloudflare-l7-security-recommendations/#waf-custom-rules) and [Rate Limiting Rules](/articles/cloudflare-l7-security-recommendations/#rate-limiting-rules) sections of the L7 article. Two of them map directly to ARTEX behavior:
+Rule-by-rule examples, including expressions, are in the [WAF Custom Rules](/articles/cloudflare-l7-security-recommendations/#waf-custom-rules) and [Rate Limiting Rules](/articles/cloudflare-l7-security-recommendations/#rate-limiting-rules) sections of the L7 article. These map directly to ARTEX behavior:
 
 - [Block Access to Sensitive Files and Paths](/articles/cloudflare-l7-security-recommendations/#block-access-to-sensitive-files-and-paths)
+- [Block Public API Specs and Diagnostic Endpoints](/articles/cloudflare-l7-security-recommendations/#block-public-api-specs-and-diagnostic-endpoints)
 - [Mitigate likely Malicious Payloads](/articles/cloudflare-l7-security-recommendations/#mitigate-likely-malicious-payloads)
+- [Rate Limit Login Failures per JA4](/articles/cloudflare-l7-security-recommendations/#rate-limit-login-failures-per-ja4)
+- [Serve Generic Error Responses](/articles/cloudflare-l7-security-recommendations/#serve-generic-error-responses)
+- [Hunt for Known ARTEX Defaults](/articles/cloudflare-l7-security-recommendations/#hunt-for-known-artex-defaults)
 
 ### Programmable Logic: Snippets and Workers
 
@@ -360,12 +423,6 @@ The edge sees signals the origin cannot, though some signals like ([request head
 
 Turn on [leaked credentials detection](https://developers.cloudflare.com/waf/detections/leaked-credentials/) and the [Add leaked credentials checks header](https://developers.cloudflare.com/rules/transform/managed-transforms/reference/#add-leaked-credentials-checks-header) Managed Transform. Cloudflare then adds `Exposed-Credential-Check` to authentication requests in which it detected leaked credentials:
 
-| **VALUE** | **MEANING** |
-| --- | --- |
-| `1` | Previously leaked username and password detected |
-| `2` | Previously leaked username detected |
-| `3` | Similar combination of previously leaked username and password detected |
-| `4` | Previously leaked password detected |
 
 Blocking these requests at the edge would also lock out legitimate users who reused a password elsewhere. The better response comes after the password check, where only the application can act:
 
@@ -392,6 +449,14 @@ This only works if every sign-in request passes through Cloudflare, which leads 
 - **Bot signals.** The **Add bot protection headers** Managed Transform sends `cf-bot-score`, `cf-verified-bot`, `cf-ja3-hash` and `cf-ja4`. The application can apply its own logic to them, for example requiring step-up authentication for sensitive actions when the bot score is low.
 - **Your own headers.** [Request Header Transform Rules](https://developers.cloudflare.com/rules/transform/request-header-modification/) can add further headers with values from request fields, for correlation in your application logs. They run after the WAF, so write WAF rules against the underlying fields, not these headers.
 
+### Give Agents Nothing to Learn
+
+An agent uses every response as context for its next request. Some of what it learns only the application can hide:
+
+- **The same answer for every account.** Sign-in, sign-up and password reset should respond the same way whether or not the account exists, and for a wrong username and a wrong password. Otherwise an agent can enumerate accounts with requests that each look valid. Custom error rules can't make this distinction for you.
+- **No details for anonymous users.** The FBI recommends keeping stack traces, compiler messages, SQL errors, internal paths and framework details out of unauthenticated responses, and keeping them in internal logs. [Custom error rules](/articles/cloudflare-l7-security-recommendations/#serve-generic-error-responses) replace them at the edge; remove them at the origin too.
+- **No version banners.** The **Remove "X-Powered-By" headers** [Managed Transform](https://developers.cloudflare.com/rules/transform/managed-transforms/reference/#remove-x-powered-by-headers) removes that header. A [Response Header Transform Rule](https://developers.cloudflare.com/rules/transform/response-header-modification/) removes others, such as `X-AspNet-Version`.
+
 ### Lock the Origin and Guard the Secrets
 
 - **No alternate path.** Connect the origin with [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/), or require [Authenticated Origin Pulls (mTLS)](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/). Then every request, and every forwarded signal, has passed the edge. See [Origin Server Protection](/articles/cloudflare-l7-security-recommendations/#origin-server-protection).
@@ -399,10 +464,12 @@ This only works if every sign-in request passes through Cloudflare, which leads 
   - Block requests for sensitive files at the edge.
   - Keep secrets out of the web root.
   - Rotate anything that was ever exposed.
+  - Prefer short-lived credentials, such as OIDC federation for CI/CD, to static keys. Scan repositories, container images and pipelines for secrets. GTIG recommends both.
 - **Treat Cloudflare API tokens as your most sensitive secrets.** The incidents Cloudforce One investigated began with static CI/CD tokens and an account token without IP restrictions.
   - Scope [API tokens](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) to the minimum permissions and resources.
   - Set an expiration and client IP address filtering.
-  - Watch the [audit logs](https://developers.cloudflare.com/fundamentals/account/account-security/audit-logs/) for unexpected changes, such as new Workers scripts. See [Mitigate Unauthorized Cloudflare Workers](/articles/cloudflare-l7-security-recommendations/#mitigate-unauthorized-cloudflare-workers) and [API Token Management](/articles/cloudflare-l7-security-recommendations/#api-token-management).
+  - Keep production, test and development in separate accounts, or at least behind separate tokens, so one leaked credential can't reach all of them.
+  - Watch the [audit logs](https://developers.cloudflare.com/fundamentals/account/account-security/audit-logs/) for unexpected changes, such as new Workers scripts, new API tokens or bulk database reads. See [Mitigate Unauthorized Cloudflare Workers](/articles/cloudflare-l7-security-recommendations/#mitigate-unauthorized-cloudflare-workers) and [API Token Management](/articles/cloudflare-l7-security-recommendations/#api-token-management).
 
 ---
 
@@ -412,8 +479,11 @@ Admin panels, internal dashboards and staging sites are favorite targets for an 
 
 - **Access before the application.** [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/) evaluates every request against identity-aware policies before it reaches the application's HTTP interface. An unauthenticated agent never reaches the login page, let alone a bug that runs before authentication.
 - **Machines and agents authenticate too.** Services use [service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/). CLIs and AI agents can use [Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/), a standard OAuth flow in front of the app.
+  - Service token secrets now have a scannable format. When GitHub secret scanning finds one in a public repository, [Access disables the token](https://developers.cloudflare.com/changelog/post/2026-11-11-leaked-service-token-recovery/) and emails the account administrators.
 - **No alternate origin path.** The application is reachable only through a [connectivity option](https://developers.cloudflare.com/cloudflare-one/networks/connectivity-options/), such as Tunnel where `cloudflared` can validate the Access JWT, or through an origin that is locked to Cloudflare only, or through [private connectivity](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/private-net/) only.
+  - Since version 2026.10.0, `cloudflared` can [normalize URL paths](https://developers.cloudflare.com/changelog/post/2026-11-12-cloudflared-matrix-path-parameters/) before it matches ingress rules that require the Access JWT, so path tricks can't reach a rule that skips validation. New releases turn this on by default from February 8, 2027. Turn it on now with `--disable-path-normalization=false`, and test your path-based routing.
 - **Phishing-resistant MFA.** Require security keys or [passkeys](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/passkeys/) at your identity provider, and enforce them in Access policies. CISA and Cloudforce One both recommend phishing-resistant authentication.
+- **Control planes too.** GTIG's first layer is protecting admin APIs, consoles, deployment endpoints and CI/CD. Put the ones you host behind Access. Many third-party consoles accept an IP allowlist instead. There, Gateway [dedicated egress IPs](https://developers.cloudflare.com/cloudflare-one/traffic-controls/egress-policies/dedicated-egress-ips/) admit only traffic that passed your Gateway policies, such as traffic from managed devices.
 
 The architecture lists four requirements worth copying into your own design reviews:
 
@@ -440,12 +510,13 @@ For a broader introduction, see [Cloudflare Zero Trust](/articles/cloudflare-for
 
 ### Watch Outbound Traffic Too
 
-Every edge control in this article inspects traffic that arrives at your zone. Response custom rules are no exception: they inspect your origin's response to an inbound request. When a compromised server or CI runner copies your data to someone else's storage with `rclone` or `boto`, the request goes from your network straight to that storage. It never reaches your zone's WAF, so hunt for it in egress logs:
+Every edge control in this article inspects traffic that arrives at your zone. Response custom rules are no exception: they inspect your origin's response to an inbound request. When a compromised server or CI runner copies your data to someone else's storage with `rclone` or `boto`, or posts results to a webhook service, the request goes from your network straight to that destination. It never reaches your zone's WAF, so hunt for it in egress logs:
 
 - **Send server traffic through Gateway.** Servers can run the [Cloudflare One Client in headless mode](https://developers.cloudflare.com/cloudflare-one/tutorials/deploy-client-headless-linux/). Hosts that can't run the client can egress through a [Cloudflare Mesh](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-mesh/) node (beta, formerly WARP Connector).
 - **Hunt in the HTTP logs.** [Gateway HTTP logs](https://developers.cloudflare.com/cloudflare-one/insights/logs/dashboard-logs/gateway-logs/) record the user agent of each request, and [Logpush](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/account/gateway_http/) sends them to your SIEM. Look for user agents that contain `rclone`, `Boto3` or `Botocore` on hosts with no reason to use those tools.
 - **Keep inspection exceptions narrow.** Gateway sees headers only on traffic it [decrypts](https://developers.cloudflare.com/cloudflare-one/traffic-controls/http-policies/tls-decryption/). Tools such as Boto3 use their own certificate store and fail on decrypted traffic. A common fix is a Do Not Inspect policy for `*.amazonaws.com`, which hides exactly the requests you are hunting. Where a host legitimately needs the tool, [add the certificate to the tool](https://developers.cloudflare.com/cloudflare-one/team-and-resources/devices/user-side-certificates/manual-deployment/) instead.
-- **Block by destination, not by user agent.** Both tools let the operator change the user agent. Egress policies that allow only the destinations each server needs stop the upload either way.
+- **Alert on new kinds of destinations.** GTIG recommends watching egress to webhook services, out-of-band testing (OAST) infrastructure, tunneling platforms, public file-transfer services, and AI platforms a workload doesn't need. ARTEX used webhook.site to fetch scripts and return results. The FBI adds outbound connections to LLM APIs and unfamiliar LLM proxies or resellers. Gateway's DNS and HTTP logs show these destinations.
+- **Block by destination, not by user agent.** `rclone` and `boto` both let the operator change the user agent. Egress policies that allow only the destinations each server needs stop the upload either way.
 - **Check your cloud audit logs.** Cloud providers usually record the user agent of API calls, including storage access when you log it. That shows stolen access keys being used from `boto` or `rclone`.
 
 ---
@@ -673,21 +744,28 @@ Do not create API tokens, deploy anything or change any rule until I approve a w
 
 ---
 
-## Mapping to CISA and Microsoft Recommendations
+## Mapping to CISA, FBI, Microsoft and Google Recommendations
 
 | **RECOMMENDATION** | **SOURCE** | **ON CLOUDFLARE** |
 | --- | --- | --- |
-| Limit internet-facing assets; use compensating controls where exposure must remain | CISA, Microsoft | Access and Tunnel for internal apps; origin lockdown; WAF managed rules |
+| Inventory and limit internet-facing assets, including partner portals and mobile backends; use compensating controls where exposure must remain | CISA, FBI, Microsoft | API Shield Discovery; Access and Tunnel for internal apps; origin lockdown; WAF managed rules |
+| Move enterprise applications behind Zero Trust access | FBI | Access, the identity-gated edge |
 | Prioritize the highest-risk vulnerabilities (BOD 26-04) | CISA | Zero Wire intake in the harness; managed rules and WAF Attack Score as a compensating control |
-| Phishing-resistant MFA; eliminate legacy authentication | CISA, Microsoft | Identity provider and Access policies; leaked credentials detection with resets at the origin |
+| Phishing-resistant MFA; eliminate legacy authentication | CISA, Microsoft, Google | Identity provider and Access policies; leaked credentials detection with resets at the origin |
 | Switch the WAF to prevention mode after tuning | Microsoft | Managed rules, WAF Attack Score and signatures in Block after a Log phase (Enterprise) or a review in Security Analytics |
-| Least privilege for public-facing appliances and service principals | CISA | Scoped, expiring, IP-filtered API tokens; Access service tokens |
-| Segment networks; limit lateral movement | CISA, Microsoft | Per-application Access instead of VPN; device posture checks |
-| Restrict outbound connections from servers | Microsoft | Gateway egress policies; Gateway HTTP logs to hunt for `boto` and `rclone` |
+| Restrict admin APIs, consoles, publishing interfaces, backups and CI/CD to trusted networks and admin paths | FBI, Google | Access for the control planes you host; dedicated egress IPs for third-party allowlists |
+| Least privilege and short-lived credentials for appliances, service principals and workloads | CISA, FBI, Google | Scoped, expiring, IP-filtered API tokens; separate accounts per environment; Access service tokens |
+| Scan code, pipelines and images for secrets; rotate what is exposed | FBI, Google | Rules that block requests for `.env` and similar files; secret scanning revokes leaked Cloudflare API tokens and Access service tokens |
+| Segment networks; limit lateral movement | CISA, Microsoft, Google | Per-application Access instead of VPN; device posture checks |
+| Restrict and monitor outbound connections from servers | FBI, Microsoft, Google | Gateway egress policies; Gateway logs to hunt for `boto`, `rclone`, webhook services and LLM APIs |
+| Keep detailed errors out of unauthenticated responses | FBI, Google | Custom error rules; generic block responses; fixes at the origin |
+| Rate limits and abuse controls on high-impact APIs; alert on high records-per-session | FBI, Google | Rate limiting rules on email, password reset, account-change and lookup endpoints; Volumetric Abuse Detection |
 | Honeypots, decoys and tarpits | Microsoft | Workers and Snippets that serve decoys and delays |
-| Monitor for high-volume bursts | CISA | Rate limiting by JA4 or session; Security Events alerts feeding the harness |
+| Monitor for high-volume bursts and behavioral change | CISA, FBI, Google | Rate limiting by JA4 or session over short and long windows; Security Events alerts feeding the harness |
+| Treat IP indicators as historical; corroborate before blocking | FBI | Hunt with them in Security Analytics and logs; enforce on behavior |
 | Centralize logs in a SIEM protected from tampering | CISA | Logpush with Transformers |
 | Rehearsed playbooks; designated people for pre-approved containment | CISA | Harness approvals bound to an Access group; pre-approved rule templates |
+| Report incidents | FBI | Cloudforce One incident response; IC3 for US organizations |
 
 ---
 
@@ -707,18 +785,22 @@ Do not create API tokens, deploy anything or change any rule until I approve a w
 **Edge**
 
 - Apply the baseline from [General Application Security Recommendations](/articles/cloudflare-l7-security-recommendations/): managed rules in Block, an Attack Score rule and a bot score rule.
-- Add rate limiting rules for authentication endpoints and for clients that generate errors, keyed on JA4 or a session identifier.
-- Block requests for sensitive files. Review response custom rules and Sensitive Data Detection.
+- Add rate limiting rules for authentication endpoints and for clients that generate errors, keyed on JA4 or a session identifier, over minutes and over hours.
+- Block requests for sensitive files, API specs, source maps and diagnostic endpoints. Review response custom rules and Sensitive Data Detection.
+- Rate limit high-impact endpoints, such as email, password reset, account changes and record lookups.
+- Replace detailed origin errors with custom error rules that leave Cloudflare's block and challenge responses alone. Use one generic block response.
+- Log requests with known ARTEX defaults as an early warning, not as protection.
 
 **Origin**
 
 - Enable leaked credentials detection and its Managed Transform, and handle the header in your sign-in flow.
+- Return the same response for existing and unknown accounts.
 - Lock the origin to Cloudflare.
-- Rotate exposed secrets. Scope API tokens, set their expiration and filter them by IP.
+- Rotate exposed secrets. Scope API tokens, set their expiration and filter them by IP. Separate production, test and development.
 
 **Internal and workforce**
 
-- Put every admin panel and internal tool behind Access and a Tunnel.
+- Put every admin panel and internal tool behind Access and a Tunnel, including the control planes you host. Turn on path normalization in `cloudflared` for tunnels that validate the Access JWT.
 - Require phishing-resistant MFA.
 - Replace network-level VPN access with per-application access.
 - Route server and CI egress through Gateway. Hunt its HTTP logs for `rclone` and `boto` user agents, and keep Do Not Inspect exceptions narrow.
@@ -729,6 +811,8 @@ Do not create API tokens, deploy anything or change any rule until I approve a w
 - Add dry runs and signed approvals. Deploy in Log first (Enterprise plans); on other plans, keep the harness report-only and apply its findings by hand.
 - Send logs to your SIEM with Logpush and Transformers.
 - Repeat the [AI Agent Playbook for WAF Reviews](/articles/cloudflare-l7-security-recommendations/#ai-agent-playbook-for-waf-reviews) on a schedule.
+
+> **Facing an active incident?** Cloudforce One responds to incidents through the [Under Attack hotline](https://www.cloudflare.com/under-attack-hotline/). In the US, also report suspected ARTEX activity to the FBI at [ic3.gov](https://www.ic3.gov/).
 
 ---
 
