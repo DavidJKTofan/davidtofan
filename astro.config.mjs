@@ -116,6 +116,29 @@ const markdownScrollableTables = {
   },
 };
 
+/**
+ * Emit GFM column alignment (`:--`, `:-:`, `--:`) as the `align` attribute,
+ * as the previous unified() pipeline did, instead of Sätteri's inline
+ * `style="text-align: …"`.
+ *
+ * This keeps the tables' original look: Tailwind Typography sets
+ * `th, td { text-align: start }` inside `.prose`, which overrides an `align`
+ * attribute but not an inline style. Without this, columns marked `:-:` in
+ * Markdown (Comparing Cloudflare) would switch from left-aligned to centered.
+ */
+const markdownTableCellAlign = {
+  name: 'table-cell-align',
+  element: {
+    filter: ['th', 'td'],
+    visit(node, ctx) {
+      const match = /^text-align:\s*(left|center|right)$/.exec(node.properties?.style ?? '');
+      if (!match) return;
+      ctx.setProperty(node, 'style', undefined);
+      ctx.setProperty(node, 'align', match[1]);
+    },
+  },
+};
+
 const siteUrl = 'https://davidtofan.com';
 const defaultLocale = 'en';
 const locales = ['en', 'es', 'de', 'it', 'zh'];
@@ -229,7 +252,7 @@ export default defineConfig({
       theme: 'github-dark-default',
       wrap: true,
     },
-    // Sätteri, Astro 7's built-in Markdown processor, with two in-repo plugins
+    // Sätteri, Astro 7's built-in Markdown processor, with three in-repo plugins
     // (above). `satteri()` is only needed to pass them; the processor itself
     // ships with Astro. gfm and smartPunctuation are Astro's defaults, stated
     // explicitly. rawHtml stays off: HTML written inside Markdown (e.g. the
@@ -241,7 +264,7 @@ export default defineConfig({
         smartPunctuation: true,
         rawHtml: false,
       },
-      hastPlugins: [markdownExternalLinks, markdownScrollableTables],
+      hastPlugins: [markdownExternalLinks, markdownScrollableTables, markdownTableCellAlign],
     }),
   },
   // Optimize for Core Web Vitals

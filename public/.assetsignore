@@ -1,2 +1,4 @@
 _worker.js
 _routes.json
+# macOS Finder metadata, recreated whenever a folder is opened in Finder.
+.DS_Store
