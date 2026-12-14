@@ -449,7 +449,7 @@
 
   /*
    * Markdown tables are wrapped in <div class="table-scroll"> by the
-   * rehypeScrollableTables plugin (astro.config.mjs). A table wider than the
+   * markdownScrollableTables plugin (astro.config.mjs). A table wider than the
    * reading column scrolls inside this region instead of overflowing the page;
    * the wrapper is focusable (tabindex=0) so keyboard users can scroll it too.
    */

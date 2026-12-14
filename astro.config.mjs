@@ -3,16 +3,17 @@ import { defineConfig } from 'astro/config';
 import cloudflare from '@astrojs/cloudflare';
 import sitemap from '@astrojs/sitemap';
 import tailwindcss from '@tailwindcss/vite';
-import rehypeExternalLinks from 'rehype-external-links';
-import { unified } from '@astrojs/markdown-remark';
+import { satteri } from '@astrojs/markdown-satteri';
 import cloudflareConfig, { GEO_PERSONALIZATION } from './cloudflare.config.ts';
 import { buildSitemapLastmodMap, listFeaturedImages, noIndexRoutes } from './src/lib/contentMetadata.js';
 
 /**
  * Feature flag: geolocation-based personalization.
  * ---------------------------------------------------------------------------
- * Declared in `cloudflare.config.ts` and deployed as the GEO_PERSONALIZATION
- * Workers variable, so you can see it in the Cloudflare dashboard. It is used
+ * Declared in `cloudflare.config.ts`, which also binds it as the
+ * GEO_PERSONALIZATION Workers variable. That variable only reaches the deployed
+ * Worker when `/` is on demand: an assets-only deploy has no script, so no
+ * bindings are attached to it. It is used
  * HERE, at build time, because the thing it controls —
  * `export const prerender` on `src/pages/index.astro` — is resolved when the
  * site is built, not when a request arrives. A runtime `env.X` lookup inside
@@ -59,7 +60,39 @@ console.log(
 );
 
 /**
- * Rehype plugin: wrap every Markdown table in a horizontally scrollable region.
+ * Markdown plugins for Sätteri, Astro's built-in Markdown processor.
+ * https://satteri.bruits.org/docs/plugins/#hast-plugins
+ *
+ * Both are plain plugin objects (`defineHastPlugin` from `satteri` only adds
+ * types), so they add no dependency. `element.filter` is applied in Rust, so
+ * only matching elements cross into JavaScript.
+ */
+
+/**
+ * External links open in a new tab and carry `rel="nofollow noopener external"`.
+ *
+ * Replaces the rehype-external-links plugin and matches its rule exactly: a
+ * link is external when its href starts with `http:`/`https:` or is
+ * protocol-relative (`//host`). Relative, `#`, `mailto:` and `tel:` links are
+ * left alone. The existing `rel` is replaced, not merged.
+ */
+const isExternalHref = (href) => /^https?:/.test(href) || href.startsWith('//');
+
+const markdownExternalLinks = {
+  name: 'external-links',
+  element: {
+    filter: ['a'],
+    visit(node, ctx) {
+      const href = node.properties?.href;
+      if (typeof href !== 'string' || !isExternalHref(href)) return;
+      ctx.setProperty(node, 'rel', ['nofollow', 'noopener', 'external']);
+      ctx.setProperty(node, 'target', '_blank');
+    },
+  },
+};
+
+/**
+ * Wrap every Markdown table in a horizontally scrollable region.
  *
  * Several articles have tables wider than a phone's reading column. Without a
  * wrapper they either get clipped by the page's overflow clip or push the
@@ -67,27 +100,21 @@ console.log(
  * own instead, and is a focusable, named region so keyboard users can scroll
  * it (styled by .table-scroll in src/styles/global.css). Tables keep their
  * native table semantics — only the wrapper changes, never the <table>.
- *
- * Written against the hast tree directly so it needs no extra dependency.
  */
-function rehypeScrollableTables() {
-  const wrapTables = (node) => {
-    if (!Array.isArray(node.children)) return;
-    node.children = node.children.map((child) => {
-      if (child.type === 'element' && child.tagName === 'table') {
-        return {
-          type: 'element',
-          tagName: 'div',
-          properties: { className: ['table-scroll'], tabIndex: 0, role: 'region', ariaLabel: 'Table' },
-          children: [child],
-        };
-      }
-      wrapTables(child);
-      return child;
-    });
-  };
-  return (tree) => wrapTables(tree);
-}
+const markdownScrollableTables = {
+  name: 'scrollable-tables',
+  element: {
+    filter: ['table'],
+    visit(node, ctx) {
+      ctx.wrapNode(node, {
+        type: 'element',
+        tagName: 'div',
+        properties: { className: ['table-scroll'], tabIndex: 0, role: 'region', ariaLabel: 'Table' },
+        children: [],
+      });
+    },
+  },
+};
 
 const siteUrl = 'https://davidtofan.com';
 const defaultLocale = 'en';
@@ -202,23 +229,19 @@ export default defineConfig({
       theme: 'github-dark-default',
       wrap: true,
     },
-    // Astro 7 renders Markdown with Sätteri by default. This site stays on the
-    // unified() pipeline (via @astrojs/markdown-remark, which Astro 7 no longer
-    // bundles) because it relies on the rehype-external-links plugin. gfm and
-    // smartypants are set explicitly to preserve Astro's previous defaults.
-    processor: unified({
-      gfm: true,
-      smartypants: true,
-      rehypePlugins: [
-        [
-          rehypeExternalLinks,
-          {
-            target: '_blank',
-            rel: ['nofollow', 'noopener', 'external'],
-          },
-        ],
-        rehypeScrollableTables,
-      ],
+    // Sätteri, Astro 7's built-in Markdown processor, with two in-repo plugins
+    // (above). `satteri()` is only needed to pass them; the processor itself
+    // ships with Astro. gfm and smartPunctuation are Astro's defaults, stated
+    // explicitly. rawHtml stays off: HTML written inside Markdown (e.g. the
+    // travel cards, which set their own rel) is emitted exactly as authored and
+    // the plugins never touch it, as on the previous unified() pipeline.
+    processor: satteri({
+      features: {
+        gfm: true,
+        smartPunctuation: true,
+        rawHtml: false,
+      },
+      hastPlugins: [markdownExternalLinks, markdownScrollableTables],
     }),
   },
   // Optimize for Core Web Vitals

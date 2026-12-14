@@ -9,7 +9,7 @@ Personal website built with [Astro](https://astro.build) and deployed on [Cloudf
 - **Deployment**: [Cloudflare Workers](https://workers.cloudflare.com) with the official `@astrojs/cloudflare` adapter (v15), built and deployed with the [Cloudflare CLI (`cf`)](https://developers.cloudflare.com/cf/) from `cloudflare.config.ts`
 - **Search**: [Cloudflare AI Search](https://developers.cloudflare.com/ai-search/) modal via Web Components
 - **Analytics**: [Cloudflare Web Analytics](https://developers.cloudflare.com/web-analytics/) — cookieless; enabled via dashboard *automatic setup*, so the beacon is injected at the edge and does **not** appear anywhere in this repo
-- **Content**: Markdown with Zod validation (Content Collections), rendered through the `unified()` pipeline (`@astrojs/markdown-remark`)
+- **Content**: Markdown with Zod validation (Content Collections), rendered by [Sätteri](https://satteri.bruits.org/), Astro's built-in Markdown processor, with two in-repo plugins (external links, scrollable tables)
 - **Fonts**: System font stack (no external CDN dependencies)
 - **Design**: [Canva](https://www.canva.com)
 - **Stock Images**: [Unsplash](https://unsplash.com) (Travel project)
@@ -517,7 +517,7 @@ Static pages under `src/pages/` have no frontmatter; bump their `lastModified` i
 - **Mobile scroll-to-top button**: Floating button on articles/projects (hidden on desktop)
 - **Responsive design**: Mobile-first with optimized text sizes (`prose-base` on mobile, `prose-lg` on desktop);
   long code tokens and URLs wrap, and wide Markdown tables scroll inside their own focusable region
-  (`rehypeScrollableTables` in `astro.config.mjs`) instead of widening the page
+  (`markdownScrollableTables` in `astro.config.mjs`) instead of widening the page
 
 ### Articles
 - Reading progress bar
@@ -669,9 +669,11 @@ of it — see [Static Asset Headers](#static-asset-headers-public_headers).
 
 #### Feature flag: `GEO_PERSONALIZATION`
 
-Geolocation-based personalization is behind a single switch in `cloudflare.config.ts`, deployed
-as the `GEO_PERSONALIZATION` Workers variable. **It ships off**, so the site stays assets-only and
-every request is free:
+Geolocation-based personalization is behind a single switch in `cloudflare.config.ts`, also
+bound as the `GEO_PERSONALIZATION` Workers variable. **It ships off**, so the site stays
+assets-only and every request is free. (In that state the deployed Worker has no script, so no
+variables or bindings are attached to it and the dashboard shows none; verified on the first
+`cf` deploy and on the last Wrangler one.)
 
 ```ts
 const GEO_PERSONALIZATION_DEFAULT = "FALSE"; // default. Only "TRUE" enables it
@@ -941,7 +943,7 @@ locale folders in `.cloudflare/output/v1/workers/default/assets/` should both ma
   which it ships
 - **Build Output, not `dist/`**: `cf build` delegates to `astro build`, and the Cloudflare Vite plugin writes the result to `.cloudflare/output/v1/`. In the default state every page is prerendered, `workers/default/` holds only `assets/` and `worker.config.json`, and the site deploys as an **assets-only Worker** with no script at all. With `GEO_PERSONALIZATION="TRUE"`, `workers/default/bundle/` holds a real Worker entry (`entry.mjs`) and only `/` invokes it. `workers/prerender/` is the build-time prerendering Worker; `cf deploy` deploys only the default Worker
 - **`cloudflare.config.ts` needs no entrypoint or asset directory.** The adapter defaults the entrypoint to `@astrojs/cloudflare/entrypoints/server` and takes the assets from Astro's client build; neither field exists in `cloudflare.config.ts`
-- **Markdown**: Astro 7 makes [Sätteri](https://satteri.bruits.org/) the default processor and no longer bundles `@astrojs/markdown-remark`. This site keeps the `unified()` pipeline for `rehype-external-links`, so `@astrojs/markdown-remark` is now an **explicit dependency** in `package.json`
+- **Markdown**: rendered by [Sätteri](https://satteri.bruits.org/), Astro 7's built-in, Rust-based processor. `@astrojs/markdown-satteri` is listed only to pass plugins through `satteri()`; it and `satteri` already ship with `astro`, so they add no packages. Two plugin objects in `astro.config.mjs` (no dependency) do what the old `unified()` pipeline did: `markdownExternalLinks` gives `http(s)://` and `//` links `target="_blank"` and `rel="nofollow noopener external"` (replacing `rehype-external-links`), and `markdownScrollableTables` wraps tables in `.table-scroll`. Moving off `unified()` dropped `@astrojs/markdown-remark`, `rehype-external-links` and 123 packages in all (December 2026). `rawHtml` stays off, so HTML written inside Markdown (the travel cards, the Radar iframe, inline SVG) is emitted exactly as authored and the plugins never touch it. GFM column alignment is emitted as `style="text-align: …"`, which, unlike the old `align` attribute, is not overridden by Typography's `text-align: start`
 - The adapter's `platformProxy` option no longer exists in v14 (the Cloudflare Vite plugin provides the real `workerd` runtime in dev) and has been removed from `astro.config.mjs`
 - `npm run dev` runs against Cloudflare's local `workerd` runtime, so development behavior is closer to production than in older Astro versions
 - Tailwind is wired through the `@tailwindcss/vite` plugin in `astro.config.mjs`; this project no longer uses the deprecated `@astrojs/tailwind` integration
