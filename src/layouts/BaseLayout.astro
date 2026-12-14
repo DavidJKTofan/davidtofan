@@ -293,7 +293,7 @@ const licensingTermsURL = new URL('/ai-licensing-terms/', siteConfig.url);
         /*
          * Local-only override so every profile can be checked without a VPN.
          * Keyed on hostname rather than import.meta.env.DEV so it also works
-         * under `wrangler dev`, which serves the production build.
+         * under `astro preview`, which serves the production build.
          *
          * It is consumed ONCE, on full page load, and written to localStorage.
          * Re-reading location.search on every resolve would be wrong: during

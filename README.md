@@ -6,7 +6,7 @@ Personal website built with [Astro](https://astro.build) and deployed on [Cloudf
 
 - **Framework**: [Astro 7](https://astro.build) with TypeScript
 - **Styling**: [Tailwind CSS 4](https://tailwindcss.com) via `@tailwindcss/vite` with the Typography plugin
-- **Deployment**: [Cloudflare Workers](https://workers.cloudflare.com) with the official `@astrojs/cloudflare` adapter
+- **Deployment**: [Cloudflare Workers](https://workers.cloudflare.com) with the official `@astrojs/cloudflare` adapter (v15), built and deployed with the [Cloudflare CLI (`cf`)](https://developers.cloudflare.com/cf/) from `cloudflare.config.ts`
 - **Search**: [Cloudflare AI Search](https://developers.cloudflare.com/ai-search/) modal via Web Components
 - **Analytics**: [Cloudflare Web Analytics](https://developers.cloudflare.com/web-analytics/) — cookieless; enabled via dashboard *automatic setup*, so the beacon is injected at the edge and does **not** appear anywhere in this repo
 - **Content**: Markdown with Zod validation (Content Collections), rendered through the `unified()` pipeline (`@astrojs/markdown-remark`)
@@ -97,6 +97,7 @@ Notable files outside `src/`:
 
 | Path | Purpose |
 |:--|:--|
+| `cloudflare.config.ts` | Worker configuration for `cf` and the adapter: name, compatibility date, custom domain, bindings, and the `GEO_PERSONALIZATION` flag |
 | `public/robots.txt` | Crawl rules, IETF AIPREF Content Signals, `License:` directive, sitemaps |
 | `public/rsl.xml` | RSL 1.0 machine-readable license document |
 | `public/_headers` | Cache, security, `Link`, and `X-Robots-Tag` headers for Static Assets |
@@ -107,43 +108,59 @@ Notable files outside `src/`:
 ## Commands
 
 ```bash
-npm install      # Install dependencies
-npm run dev      # Start Astro dev server (localhost:4321)
-npm run build    # Generate types + build for production
-npm run preview  # Build + run Astro preview locally
-npm run deploy   # Build + deploy to Cloudflare Workers
+npm install             # Install dependencies
+npm run dev             # cf dev: runs astro dev on Cloudflare's local runtime (localhost:4321)
+npm run build           # Copy featured images, then cf build (astro build + Build Output + types)
+npm run preview         # Build, then serve the production build locally (astro preview, workerd)
+npm run deploy          # Build, then cf deploy --prebuilt to Cloudflare Workers
+npm run generate-types  # Regenerate .cloudflare/types/index.d.ts without building
 ```
+
+`cf build` writes the deploy-ready **Build Output** to `.cloudflare/output/v1/` (gitignored), not
+`dist/`: `workers/default/assets/` holds the static site and `workers/default/worker.config.json`
+the resolved Worker settings that `cf deploy` uploads. `npm run deploy` deploys that output with
+`--prebuilt`, because a bare `cf deploy` runs `astro build` itself and would skip the `prebuild`
+step that copies the featured images.
+
+**Local Explorer**: while `npm run dev` is running, open
+[`/cdn-cgi/local/explorer`](http://localhost:4321/cdn-cgi/local/explorer) to inspect the local
+`SESSION` KV data and browse the logs and traces of every local request.
+See [Local Explorer](https://developers.cloudflare.com/workers/local-development/local-explorer/).
 
 ### Verifying a Build Before Deploying
 
 Run these after `npm run build` — none of them deploy anything:
 
 ```bash
-npx wrangler dev              # Serve the built site on localhost:8787 via workerd
+npx astro preview                    # Serve the built site on localhost:4321 via workerd
 ```
 
 ```bash
-npx wrangler deploy --dry-run # Resolve config + bundle without uploading
+npx cf deploy --prebuilt --dry-run   # Validate the Build Output and list bindings; uploads nothing
 ```
 
 ```bash
-npx wrangler check startup    # Report bundle size and Worker startup CPU time
+npx cf workers check --prebuilt      # Bundle size + Worker startup CPU (on-demand builds only)
 ```
 
-`wrangler check startup` writes a `worker-startup.cpuprofile` flamegraph to the repo root
-(gitignored) that can be opened in Chrome DevTools or VS Code.
+`cf workers check` writes a `worker-startup.cpuprofile` flamegraph to the repo root
+(gitignored) that can be opened in Chrome DevTools or VS Code. In the default assets-only state
+there is no Worker bundle to profile, and it stops with
+`Startup profiling requires a Worker entrypoint`.
 
 The site ships with `GEO_PERSONALIZATION` **off**, so a normal build is assets-only. If a
-release touches `src/pages/index.astro`, `astro.config.mjs` or `wrangler.jsonc`, build the other
-state too — the two produce structurally different deploys. See
+release touches `src/pages/index.astro`, `astro.config.mjs` or `cloudflare.config.ts`, build the
+other state too — the two produce structurally different deploys. See
 [Feature flag: `GEO_PERSONALIZATION`](#feature-flag-geo_personalization):
 
 ```bash
-GEO_PERSONALIZATION=TRUE npm run build && npx wrangler deploy --dry-run
+GEO_PERSONALIZATION=TRUE npm run build && npx cf deploy --prebuilt --dry-run
 ```
 
-`wrangler dev` serves the real build output, so it is the closest local check to production.
-Two expected differences from production:
+`astro preview` serves the real Build Output in `workerd` and applies `public/_headers` and
+`public/_redirects`, so it is the closest local check to production. When Astro detects a coding
+agent it starts the preview as a background daemon; manage it with `npx astro preview status` and
+`npx astro preview stop`. Two expected differences from production:
 
 - **Article images 404.** They are emitted as `/cdn-cgi/image/...` URLs, which only
   Cloudflare's edge can serve; the local asset router cannot match that path. Images render
@@ -177,16 +194,18 @@ Other flags: `--force` (allow a dirty `package.json`/`package-lock.json`), `--he
 
 **What it verifies**, in order — any failure stops the run:
 
-1. `npm run build` completes and produces `dist/client`
-2. `npx wrangler deploy --dry-run` resolves the config and bundles
-3. `npx wrangler check startup` reports bundle size and startup CPU
-4. `npx wrangler dev` boots and serves 10 routes (pages, a 301, a 307, a 404)
+1. `npm run build` completes and produces `.cloudflare/output/v1/workers/default/assets`
+2. `npx cf deploy --prebuilt --dry-run` validates the Build Output
+3. `npx cf workers check --prebuilt` reports bundle size and startup CPU — only when the build
+   has a Worker bundle; an assets-only build has nothing to profile and the step is skipped
+4. `npx astro preview` boots and passes 13 route checks (pages, 301s, a 307, a 404)
 5. `/_astro/*` assets return exactly one `Cache-Control` — guards against the overlapping
    `_headers` rules described under [Splats vs. placeholders](#splats-vs-placeholders-avoid-duplicate-headers)
 
 **What it will never do:** deploy (only ever `--dry-run`), touch the Cloudflare API, run any
-`git` write command, edit `wrangler.jsonc` / `astro.config.mjs` / `public/_headers` / `src/`,
-delete `.wrangler/` (local KV and deploy state), or kill a dev server it did not start.
+`git` write command, edit `cloudflare.config.ts` / `astro.config.mjs` / `public/_headers` /
+`src/`, delete `.cloudflare/state/` (local KV state), or kill a dev or preview server it did not
+start (its own preview runs with `--ignore-lock`, independent of yours).
 
 On failure it restores `package.json` + `package-lock.json` from its snapshot, reinstalls with
 `npm ci`, and exits non-zero. Logs and snapshots land in `.deps-update/` (gitignored).
@@ -196,15 +215,19 @@ that changes runtime behavior — see [Compatibility date](#compatibility-date) 
 
 #### Compatibility date
 
-`compatibility_date` in `wrangler.jsonc` is pinned to the date implemented by the installed
-`workerd` (the version string `1.20260826.1` maps to `2026-08-26`), so `wrangler dev` and the
-deployed Worker agree. `npm run deps:check` prints both values when they drift. Wrangler and the
-adapter's `@cloudflare/vite-plugin` can resolve different `workerd` versions (`npm ls workerd`);
-the script reads the hoisted one, so pin to the older of the two dates.
+`compatibilityDate` in `cloudflare.config.ts` is pinned to the date implemented by the installed
+`workerd` (the version string `1.20261208.1` maps to `2026-12-08`), so local runs and the
+deployed Worker agree. `npm run deps:check` prints both values when they drift. `cf` and the
+adapter's `@cloudflare/vite-plugin` each depend on `miniflare`/`workerd`; today they resolve one
+version, but if `npm ls workerd` ever shows two, the script reads the hoisted one, so pin to the
+older of the two dates.
 
 Bump it deliberately, not automatically: read the
 [compatibility flags](https://developers.cloudflare.com/workers/configuration/compatibility-flags/)
-that became default in between, then edit `wrangler.jsonc` and re-run `npm run deps:check`.
+that became default in between, then edit `cloudflare.config.ts` and re-run `npm run deps:check`.
+The move from `2026-10-12` to `2026-12-08` picked up two defaults from `2026-11-17`, `request.signal`
+for client disconnects and the new module registry. Both only affect Worker code, which this site
+runs only with the flag on; that build was checked under `astro preview`.
 
 Two flags matter here:
 
@@ -218,18 +241,19 @@ Two flags matter here:
 
 The commands below are what the script automates; use them for one-off bumps.
 
-##### Wrangler CLI
+##### Cloudflare CLI (`cf`)
 
-Wrangler is installed locally as a dev dependency (not globally), so updates are per-project.
+`cf` is installed locally as a dev dependency, so updates are per-project. A global `cf` also
+works here: it runs the project's copy.
 
 ```bash
-npx wrangler --version        # Check the current version
-npm i -D wrangler@latest      # Update to the latest version
+npx cf --version              # Check the current version
+npm i -D cf@latest            # Update to the latest version
 ```
 
-`@astrojs/cloudflare` v14 declares a peer dependency on `wrangler ^4.125.0`, so keep Wrangler
-at or above that when upgrading the adapter. From 14.4 the adapter also requires `astro ^7.4.0`,
-so upgrade the two together.
+`@astrojs/cloudflare` v15 builds through `@cloudflare/vite-plugin` 2.x, which reads only
+`cloudflare.config.ts`, and requires `astro ^7.5.0`, so upgrade the adapter and Astro together.
+`cf` needs Node `^22.23.0 || ^24.22.0 || ^26.12.0`.
 
 ##### Astro
 
@@ -250,24 +274,25 @@ After updating, run `npm run build` to regenerate types and confirm the build st
 ##### Approving install scripts (npm 11+)
 
 npm 11 blocks lifecycle scripts until they are approved. A fresh `npm install` will report that
-`esbuild` (Astro's bundler) and `workerd` (the Workers runtime behind `wrangler dev`) have
-pending install scripts, and **both are required** — without them the native binaries are never
-placed and `astro build` / `wrangler dev` fail:
+`workerd` (the Workers runtime behind prerendering, `astro preview` and `cf dev`) has a pending
+install script, and it is **required**. (`esbuild` used to be listed too; Vite 8 no longer
+installs it.)
 
 ```bash
 npm install-scripts ls        # Review what is pending
 ```
 
 ```bash
-npm install-scripts approve esbuild workerd
+npm install-scripts approve workerd
 ```
 
 Approvals are recorded per exact version in the `allowScripts` field of `package.json`, so they
-need re-approving after a version bump of either package.
+need re-approving after a `workerd` version bump.
 
 ### Development Workflow
 
-1. **Local development** (Astro dev with Cloudflare's local runtime):
+1. **Local development** (`cf dev` runs `astro dev` on Cloudflare's local runtime; Local
+   Explorer at `/cdn-cgi/local/explorer`):
    ```bash
    npm run dev
    ```
@@ -312,11 +337,11 @@ export const aiSearchConfig = {
 
 The search button, modal markup, and snippet loader all read from this config, so no edits are needed in the header or layout when toggling the feature or changing the AI Search endpoint.
 
-> **Note**: `npm run build` automatically runs `wrangler types` first to ensure TypeScript types are up-to-date with your `wrangler.jsonc` configuration.
+> **Note**: `npm run build` (through `cf build`) regenerates `.cloudflare/types/index.d.ts`, the `Env` and Workers runtime types inferred from `cloudflare.config.ts`; `tsconfig.json` includes it. Run `npm run generate-types` to refresh it without building.
 >
 > **Note**: On the first `npm run dev` after dependency or config changes, Vite may re-optimize dependencies and trigger a couple of automatic reloads. That is expected — if the CLI reports `Dev server process exited before becoming ready`, simply run it again.
 >
-> **Note**: Astro 7 can run the dev server as a background daemon (it does this automatically in non-interactive shells, and on demand with `astro dev --background`). Manage it with `npx astro dev status`, `npx astro dev logs`, and `npx astro dev stop`; the daemon writes its own log to `.astro/dev.log`.
+> **Note**: Astro 7 can run the dev server as a background daemon (it does this automatically in non-interactive shells, and on demand with `astro dev --background`). Manage it with `npx astro dev status`, `npx astro dev logs`, and `npx astro dev stop`; the daemon writes its own log to `.astro/dev.log`. `astro preview` also backgrounds itself when run by a coding agent (`npx astro preview status` / `stop`).
 
 ## Adding Content
 
@@ -595,50 +620,61 @@ with no Worker script at all.
 
 **Key points:**
 - Every page is prerendered and served as a static file — [free and unlimited](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)
-- The deployed Worker is Wrangler's `no-op-worker.js` (0.31 KiB); it exists only so the assets router has something to fall back to, and never runs in practice
-- Redirects live in `public/_redirects` and are served by Static Assets — no Worker invocation. `wrangler dev` reports `Parsed 15 valid redirect rules`. They are not in Astro's `redirects` config: the adapter appends those *after* `public/_redirects` (Wrangler then warns that the static rules sit below a splat) and compiles a dynamic route such as `/post/[...slug]` into an invalid `/articles/*/index.html` destination. `astro dev` therefore does not follow them; `wrangler dev` and production do
+- No Worker script is uploaded: the deploy is assets-only (`cf deploy --prebuilt --dry-run` reports `Total Upload: 0.00 KiB`), and the assets router answers every request
+- Redirects live in `public/_redirects` and are served by Static Assets — no Worker invocation. They are not in Astro's `redirects` config: the adapter appends those *after* `public/_redirects` (so the static rules would sit below a splat) and compiles a dynamic route such as `/post/[...slug]` into an invalid `/articles/*/index.html` destination. `astro dev` / `cf dev` therefore do not follow them (`/world` is a 404 there); `astro preview` and production do
 - Host and scheme are normalized at the zone, before `_redirects` runs: a Single Redirect sends `www.davidtofan.com` (http and https) to `https://davidtofan.com` with the path and query, and **Always Use HTTPS** upgrades plain-http apex requests. Single Redirects run before Always Use HTTPS, so every variant reaches the canonical URL in one hop. Keep the www rule's target on the apex over https — pointing it at a host or scheme it also matches would loop
 - File storage is free; only Worker invocations are billed, and in the default state there are none
 - The multilingual site is entirely static: `/es/`, `/de/`, `/it/`, `/zh/`, the language picker and the hreflang graph cost nothing
-- Flipping `GEO_PERSONALIZATION` to `"TRUE"` makes `/` on-demand so it can read `request.cf`. That is the only route that would ever invoke a Worker, and it also requires uncommenting `run_worker_first: ["/"]` — the documented opt-out of asset-first routing, kept commented out precisely because this site depends on asset-first. See [Feature flag](#feature-flag-geo_personalization) for why, and what it costs
+- Flipping `GEO_PERSONALIZATION` to `"TRUE"` makes `/` on-demand so it can read `request.cf`. That is the only route that would ever invoke a Worker, and it also sets `runWorkerFirst: ["/"]` — the documented opt-out of asset-first routing, which `cloudflare.config.ts` adds only in that mode precisely because this site depends on asset-first. See [Feature flag](#feature-flag-geo_personalization) for why, and what it costs
 
-#### Configuration (`wrangler.jsonc`)
+#### Configuration (`cloudflare.config.ts`)
 
-Since `@astrojs/cloudflare` v14 this file only declares **custom** settings. The adapter
-resolves `main` and `assets.directory` itself and writes a deploy-ready config; Wrangler picks
-that up automatically via the redirect in `.wrangler/deploy/config.json`. Which file it writes
-depends on the flag: `dist/client/wrangler.json` in the default assets-only state, or
-`dist/server/wrangler.json` once `/` is on-demand.
+`@astrojs/cloudflare` v15 no longer reads Wrangler configuration files; the Worker is configured
+in a typed [`cloudflare.config.ts`](https://developers.cloudflare.com/cf/projects/cloudflare-config/)
+that `cf` and the adapter's Vite plugin both read. It declares only **Worker** settings: the
+adapter supplies the entrypoint (used only when a route is on demand) and the asset source
+(Astro's client build), and `cf build` records the resolved result in
+`.cloudflare/output/v1/workers/default/worker.config.json`.
 
-```jsonc
-{
-  "name": "davidtofan-astro",
-  "vars": {
-    "GEO_PERSONALIZATION": "FALSE"    // default — see Feature flag below
+```ts
+export default defineConfig({
+  worker: {
+    name: "davidtofan-astro",
+    compatibilityDate: "2026-12-08",
+    assets: {
+      htmlHandling: "auto-trailing-slash",
+      notFoundHandling: "404-page",                          // Serves nearest 404.html
+      ...(GEO_PERSONALIZATION ? { runWorkerFirst: ["/"] } : {}), // only while / is on demand
+    },
+    domains: ["davidtofan.com"],
+    workersDev: false,                                       // no workers.dev or Preview URLs
+    env: {
+      GEO_PERSONALIZATION: bindings.text(GEO_PERSONALIZATION ? "TRUE" : "FALSE"),
+      SESSION: bindings.kv({ id: "…" }),                     // Astro Sessions (pinned namespace)
+      ASSETS: bindings.assets(),
+    },
+    // plus: compatibilityFlags, observability
   },
-  "assets": {
-    "binding": "ASSETS",
-    "html_handling": "auto-trailing-slash",
-    "not_found_handling": "404-page" // Serves nearest 404.html
-    // "run_worker_first": ["/"]     // Commented out — see Feature flag below
-  }
-  // plus: compatibility_date, compatibility_flags, kv_namespaces, observability, routes
-}
+});
 ```
 
-`run_worker_first` is the documented **opt-out of asset-first routing**, so it is deliberately
-commented out: with the flag off this site is entirely asset-first, and the config should say
-what actually deploys. It is uncommented only when `/` genuinely needs a Worker.
+`runWorkerFirst` is the documented **opt-out of asset-first routing**, so it is set only while
+`/` genuinely needs a Worker: with the flag off this site is entirely asset-first, and the
+config should say what actually deploys. Deriving it from the flag means the two can no longer
+be set out of step.
+
+`workersDev: false` is also `cf`'s default for a Worker with custom domains (and `previewUrls`
+follows it); it is written out because the site relies on there being no `*.workers.dev` copy
+of it — see [Static Asset Headers](#static-asset-headers-public_headers).
 
 #### Feature flag: `GEO_PERSONALIZATION`
 
-Geolocation-based personalization is behind a single switch, declared as a Workers variable
-in `wrangler.jsonc`. **It ships off**, so the site stays assets-only and every request is free:
+Geolocation-based personalization is behind a single switch in `cloudflare.config.ts`, deployed
+as the `GEO_PERSONALIZATION` Workers variable. **It ships off**, so the site stays assets-only and
+every request is free:
 
-```jsonc
-"vars": {
-  "GEO_PERSONALIZATION": "FALSE"   // default. Only "TRUE" enables it
-}
+```ts
+const GEO_PERSONALIZATION_DEFAULT = "FALSE"; // default. Only "TRUE" enables it
 ```
 
 | | `"TRUE"` | anything else (**default**) |
@@ -659,23 +695,20 @@ nothing. Only the parts that need a Worker or infer the visitor's location go aw
 
 ##### Turning it on
 
-**Two lines in `wrangler.jsonc`, and they must move together.**
+**One line in `cloudflare.config.ts`.** `runWorkerFirst: ["/"]` and the deployed variable follow
+from it automatically.
 
-1. Set the flag to exactly `"TRUE"`:
-   ```jsonc
-   "vars": { "GEO_PERSONALIZATION": "TRUE" }
+1. Set the flag to `"TRUE"`:
+   ```ts
+   const GEO_PERSONALIZATION_DEFAULT = "TRUE";
    ```
-2. Uncomment `run_worker_first` inside `"assets"` — and add the comma to the line above it:
-   ```jsonc
-   "not_found_handling": "404-page",
-   "run_worker_first": ["/"]
-   ```
-3. Rebuild and deploy:
+2. Rebuild and deploy:
    ```bash
    npm run deploy
    ```
 
-Forgetting step 2 **fails the build** with instructions rather than shipping a broken site — see
+If a later edit ever breaks the link between the flag and `runWorkerFirst`, the build **fails**
+with instructions rather than shipping a broken site — see
 [Why the build guards this](#why-the-build-guards-this) below.
 
 Weigh two things before deploying:
@@ -693,16 +726,8 @@ Weigh two things before deploying:
 
 ##### Turning it off again
 
-Reverse both edits: set the flag back to `"FALSE"`, re-comment `run_worker_first`, and remove the
-trailing comma from `"not_found_handling"`. Then deploy. Nothing else changes — no content, URL
-or translation is affected.
-
-Leaving `run_worker_first` uncommented with the flag off does not silently misbehave either:
-Wrangler refuses it outright, because an assets-only build has no Worker script.
-
-```text
-✘ [ERROR] Cannot set run_worker_first without a Worker script.
-```
+Set the flag back to `"FALSE"` and deploy. `runWorkerFirst` drops out with it. Nothing else
+changes — no content, URL or translation is affected.
 
 ##### Why the build guards this
 
@@ -713,32 +738,32 @@ any request carrying `Sec-Fetch-Mode: navigate` to asset serving, which finds no
 returns `404.html` — **before** the Worker runs. The homepage 404s on a hard refresh while `curl`
 still returns `200`, so it passes a scripted smoke test and fails for every real visitor.
 
-`astro.config.mjs` therefore refuses to build that combination:
+`cloudflare.config.ts` therefore derives `runWorkerFirst` from the flag, and `astro.config.mjs`
+(which imports the same config) refuses to build if that link is ever broken:
 
 ```text
-GEO_PERSONALIZATION is enabled, but assets.run_worker_first is not set to ["/"] in wrangler.jsonc.
+GEO_PERSONALIZATION is enabled, but worker.assets.runWorkerFirst does not include "/" in cloudflare.config.ts.
   …
-  Fix: uncomment this line in wrangler.jsonc, inside "assets":
-
-      "run_worker_first": ["/"]
+  Fix: restore `...(GEO_PERSONALIZATION ? { runWorkerFirst: ["/"] } : {})` inside worker.assets.
 ```
 
-Wrangler already enforces the opposite direction, so between them no mismatched pair can ship.
+With the flag off, `runWorkerFirst` is simply absent, so no mismatched pair can ship.
 
 ##### Checking without committing
 
-`process.env` overrides the wrangler value, so either mode can be built and inspected without
-touching committed config:
+`process.env.GEO_PERSONALIZATION` overrides the committed value (resolved in
+`cloudflare.config.ts`), so either mode can be built and inspected without touching committed
+config:
 
 ```bash
-GEO_PERSONALIZATION=TRUE npm run build && npx wrangler deploy --dry-run
+GEO_PERSONALIZATION=TRUE npm run build && npx cf deploy --prebuilt --dry-run
 ```
 
-> **Check with it, do not deploy with it.** The override changes how the site is *built*, but
-> `vars` in the uploaded config still comes from `wrangler.jsonc`. An env-overridden deploy would
-> therefore run on-demand while the dashboard reports `GEO_PERSONALIZATION: "FALSE"` — harmless
-> at runtime (nothing reads it there) but actively misleading later. To actually change modes,
-> edit `wrangler.jsonc` and run `npm run deploy`.
+> **Check with it; change modes in the file.** Because the override is resolved in
+> `cloudflare.config.ts`, the Build Output records the matching variable and `runWorkerFirst`, so
+> an overridden build is internally consistent (the old Wrangler setup uploaded `"FALSE"` from
+> `wrangler.jsonc` regardless). Still, to actually change modes, edit `cloudflare.config.ts` and
+> run `npm run deploy`, so the committed config says what is deployed.
 
 The build announces which mode it used, so a wrong deploy is visible in the log:
 
@@ -750,16 +775,18 @@ Confirm the result rather than trusting the message — the two states differ in
 
 | | `"TRUE"` | off (**default**) |
 |:--|:--|:--|
-| `dist/client/index.html` | absent | present |
-| `dist/server/` | `entry.mjs` + chunks | empty |
-| adapter writes | `dist/server/wrangler.json` | `dist/client/wrangler.json` |
-| `wrangler deploy --dry-run` upload | ~2.9 MB Worker | **0.31 KiB** no-op Worker |
-| `wrangler check startup` bundle | ~2949 KiB | 0.31 KiB |
+| `…/workers/default/assets/index.html` | absent | present |
+| `…/workers/default/bundle/` | Worker bundle (`entry.mjs` + chunks) | absent |
+| `…/workers/default/worker.config.json` | `runWorkerFirst: ["/"]`, `"TRUE"` | no `runWorkerFirst`, `"FALSE"` |
+| `cf deploy --prebuilt --dry-run` upload | ~3,899 KiB (gzip ~875 KiB) | **0.00 KiB** — assets only |
+| `cf workers check --prebuilt` | ~3,899 KiB bundle, ~28 ms startup (local) | refuses: no Worker entrypoint |
+
+(`…` is `.cloudflare/output/v1`.)
 
 > **Why it is read at build time, not runtime.** The flag controls `export const prerender` on
 > `src/pages/index.astro`, which Astro resolves while building — a runtime `env.GEO_PERSONALIZATION`
 > lookup inside the Worker could never turn `/` back into a static file. Changing the variable in
-> the Cloudflare dashboard alone therefore has no effect; change it in `wrangler.jsonc` and redeploy.
+> the Cloudflare dashboard alone therefore has no effect; change it in `cloudflare.config.ts` and redeploy.
 
 > **Why the export is a literal.** Astro parses it with a regex over the raw file —
 > `/^\s*export\s+const\s+prerender\s*=\s*(true|false);?/m` — so an expression is silently
@@ -892,14 +919,15 @@ their own copies:
 
 The picker, the hreflang graph, the 404's embedded strings and `LANGS` all derive from
 `languages`, so they follow automatically. Verify with a build: the sitemap's `hreflang` set and
-`dist/client/` locale folders should both match the new list exactly.
+locale folders in `.cloudflare/output/v1/workers/default/assets/` should both match the new list exactly.
 
 > **Removing a language that has been indexed** leaves its URLs returning 404. If `/fr/` was ever
 > crawled, consider a redirect to `/` in `public/_redirects` rather than letting it 404.
 
 #### Astro 7 / Cloudflare Notes
 
-- Astro 7 builds on Vite 8 and, from 7.4, requires Node `22.22.0+` (`engines.node` in `package.json`). `.nvmrc` pins Workers Builds to Node `24` — the build image's default, preinstalled. A `22.12.0` pin made the build install that version on every run and print `EBADENGINE` for `undici@8` (pulled in by Astro's font provider `unifont`), which needs Node `22.19.0+`
+- **Wrangler → `cf` (December 2026)**: `@astrojs/cloudflare` v15 drops Wrangler in favor of the [Cloudflare CLI](https://developers.cloudflare.com/cf/). The project was converted with `npx cf migrate` ([guide](https://developers.cloudflare.com/cf/wrangler/migrate/)): `wrangler.jsonc` became `cloudflare.config.ts`, `wrangler types` / `worker-configuration.d.ts` gave way to the generated `.cloudflare/types/index.d.ts`, and `wrangler dev` / `deploy` / `check startup` became `astro preview` / `cf deploy` / `cf workers check`. Workers Builds must use `npx cf deploy --prebuilt` as its deploy command (build command unchanged: `npm run build`)
+- Astro 7 builds on Vite 8. Astro 7.5 requires Node `22.23.4+` and `cf` requires `^22.23.0 || ^24.22.0 || ^26.12.0`, so `engines.node` is `^22.23.4 || ^24.22.0 || ^26.12.0`. `.nvmrc` pins Workers Builds to Node `24` — the build image's default, preinstalled (24.24.0 as of December 2026). A `22.12.0` pin made the build install that version on every run and print `EBADENGINE` for `undici@8` (pulled in by Astro's font provider `unifont`), which needs Node `22.19.0+`
 - **Trailing slashes**: pages are built as `<route>/index.html`, and Workers Static Assets
   (`html_handling: "auto-trailing-slash"`) answers the slash-less URL with a `307`. Internal links
   and redirect destinations therefore always end in `/`; `npm run deps:update` warns if the build
@@ -911,8 +939,8 @@ The picker, the hreflang graph, the 404's embedded strings and `LANGS` all deriv
   redirect) stay inline; the rest are processed `<script>` modules that import from `src/i18n/`
   and are cached. Template comments use `{/* */}`, which Astro strips, rather than `<!-- -->`,
   which it ships
-- **Build output is split**: `astro build` emits `dist/client` (all static assets) and `dist/server`. In the default state every page is prerendered, so `dist/server` is empty and the site deploys as an **assets-only Worker** — Wrangler uploads a `no-op-worker.js` (0.31 KiB) that never runs in practice. With `GEO_PERSONALIZATION="TRUE"`, `dist/server` holds a real Worker entry (`entry.mjs`) and only `/` invokes it
-- **`wrangler.jsonc` still does not need `main` or `assets.directory`.** The adapter (via `@cloudflare/vite-plugin`) resolves both and writes `dist/client/wrangler.json` when the build is assets-only, or `dist/server/wrangler.json` when a Worker entry exists; `.wrangler/deploy/config.json` redirects Wrangler to whichever applies. Wrangler prints `Using redirected Wrangler configuration` to confirm
+- **Build Output, not `dist/`**: `cf build` delegates to `astro build`, and the Cloudflare Vite plugin writes the result to `.cloudflare/output/v1/`. In the default state every page is prerendered, `workers/default/` holds only `assets/` and `worker.config.json`, and the site deploys as an **assets-only Worker** with no script at all. With `GEO_PERSONALIZATION="TRUE"`, `workers/default/bundle/` holds a real Worker entry (`entry.mjs`) and only `/` invokes it. `workers/prerender/` is the build-time prerendering Worker; `cf deploy` deploys only the default Worker
+- **`cloudflare.config.ts` needs no entrypoint or asset directory.** The adapter defaults the entrypoint to `@astrojs/cloudflare/entrypoints/server` and takes the assets from Astro's client build; neither field exists in `cloudflare.config.ts`
 - **Markdown**: Astro 7 makes [Sätteri](https://satteri.bruits.org/) the default processor and no longer bundles `@astrojs/markdown-remark`. This site keeps the `unified()` pipeline for `rehype-external-links`, so `@astrojs/markdown-remark` is now an **explicit dependency** in `package.json`
 - The adapter's `platformProxy` option no longer exists in v14 (the Cloudflare Vite plugin provides the real `workerd` runtime in dev) and has been removed from `astro.config.mjs`
 - `npm run dev` runs against Cloudflare's local `workerd` runtime, so development behavior is closer to production than in older Astro versions
@@ -920,7 +948,7 @@ The picker, the hreflang graph, the 404's embedded strings and `LANGS` all deriv
 - Tailwind's CSS entrypoint is `src/styles/global.css`, which uses `@import "tailwindcss"` and explicitly loads `tailwind.config.mjs` with `@config`
 - The old `postcss.config.cjs` file was removed as part of the Tailwind v4 migration
 - Astro-scoped `<style>` blocks that use Tailwind utilities via `@apply` should add an `@reference` to `src/styles/global.css`
-- **Image service**: this site uses `imageService: 'cloudflare'` in the adapter config. Build-time `imageService: 'compile'` (sharp) was used previously but broke for prerendered sites (build fails with `ENOENT … dist/_astro/*` during image generation). Note that `@astrojs/cloudflare` v14 changed the *default* to `cloudflare-binding`, which transforms at runtime and would invoke the Worker; this site pins `'cloudflare'`, which keeps the build fully static and relies on Cloudflare edge Image Transformations, with `onerror=redirect` falling back to the original image when Transformations are not enabled. Because `/cdn-cgi/image/` only exists at the edge, these images 404 under `npx wrangler dev` but render normally under `npm run dev` and in production. If you prefer no optimization and no Cloudflare dependency, set `imageService: 'passthrough'` — but note that on a fully prerendered site `passthrough` emits `/_image` URLs that require a runtime endpoint.
+- **Image service**: this site uses `imageService: 'cloudflare'` in the adapter config. Build-time `imageService: 'compile'` (sharp) was used previously but broke for prerendered sites (build fails with `ENOENT … dist/_astro/*` during image generation). Note that `@astrojs/cloudflare` v14+ defaults to `cloudflare-binding`, which adds an `IMAGES` binding and transforms at runtime, invoking the Worker; this site pins `'cloudflare'`, which keeps the build fully static and relies on Cloudflare edge Image Transformations, with `onerror=redirect` falling back to the original image when Transformations are not enabled. Because `/cdn-cgi/image/` only exists at the edge, these images 404 under `npx astro preview` but render normally under `npm run dev` and in production. If you prefer no optimization and no Cloudflare dependency, set `imageService: 'passthrough'` — but note that on a fully prerendered site `passthrough` emits `/_image` URLs that require a runtime endpoint.
 
 ### Measured results
 
@@ -979,7 +1007,7 @@ Custom headers for Cloudflare Workers Static Assets:
   - `X-Content-Type-Options: nosniff`
   - `X-Frame-Options: SAMEORIGIN`
   - `Referrer-Policy: strict-origin-when-cross-origin`
-- **Preview protection**: *not currently enabled* — see the note in `public/_headers`. `_headers` supports host matching (`https://<worker>.<account>.workers.dev/*`), but it cannot be verified with `wrangler dev`, and an over-matching rule would `noindex` the production domain. Setting `"workers_dev": false` in `wrangler.jsonc` is the safer way to remove the preview URL.
+- **Preview protection**: *not needed* — `workersDev: false` in `cloudflare.config.ts` means the Worker has no `*.workers.dev` URL and no Version/Preview URLs, so the site is reachable only on `davidtofan.com` (both are off on the deployed Worker as well). If that is ever turned on, see the note in `public/_headers`: host-scoped rules (`https://<worker>.<account>.workers.dev/*`) cannot be verified under `astro preview`, and an over-matching rule would `noindex` the production domain.
 
 #### Caching model (verified against production)
 
@@ -1032,7 +1060,7 @@ Root-level rules therefore use `/:file.<ext>`, and each nested location has exac
 extension. When adding a rule, check it does not overlap an existing one, then verify with:
 
 ```bash
-curl -sI http://localhost:8787/_astro/<some-fingerprinted-file>.png
+curl -sI http://localhost:4321/_astro/<some-fingerprinted-file>.png   # under npx astro preview
 ```
 
 Each of `Cache-Control`, `Content-Type`, and `X-Content-Type-Options` should appear once, with a
@@ -1051,7 +1079,7 @@ single value.
 - **Default**: All pages have `<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">` for full search engine indexing
 - **noIndex option**: Pages passing `noIndex={true}` to `BaseLayout` get `noindex, nofollow` instead, and no `<link rel="canonical">` — a canonical says "index this URL", which contradicts `noindex` (and the 404 page's own URL redirects)
 - **Legal pages**: `/ai-licensing-terms/`, `/disclaimer/`, and `/imprint/` are kept out of search results by three agreeing mechanisms — the `noIndex` prop, an `X-Robots-Tag: noindex, nofollow` header in `public/_headers`, and exclusion from the sitemap
-- **Preview URLs**: no `X-Robots-Tag` rule is active; see **Static Asset Headers** above for why, and for the two ways to close it
+- **Preview URLs**: none exist (`workersDev: false`), so no `X-Robots-Tag` rule is needed; see **Static Asset Headers** above
 
 > **Why not `Disallow:` in robots.txt?** Disallowing a path stops crawlers from *fetching* it, which
 > means they never read the `noindex` directive — so a linked URL can still end up in the index,

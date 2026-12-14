@@ -4,7 +4,7 @@
 # Kept here rather than in astro.config.mjs `redirects`: the adapter appends
 # Astro's aliases *after* this file, and it compiles a dynamic route into an
 # invalid destination (`/articles/*/index.html`). Static rules must come before
-# splats, or Wrangler reports them as slower to match.
+# splats, or they are reported as slower to match.
 #
 # Each alias is listed with and without its trailing slash: nothing exists at
 # either path, so html_handling never gets to add the slash itself. Every

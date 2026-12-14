@@ -1,19 +1,19 @@
 // @ts-check
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { defineConfig } from 'astro/config';
 import cloudflare from '@astrojs/cloudflare';
 import sitemap from '@astrojs/sitemap';
 import tailwindcss from '@tailwindcss/vite';
 import rehypeExternalLinks from 'rehype-external-links';
 import { unified } from '@astrojs/markdown-remark';
+import cloudflareConfig, { GEO_PERSONALIZATION } from './cloudflare.config.ts';
 import { buildSitemapLastmodMap, listFeaturedImages, noIndexRoutes } from './src/lib/contentMetadata.js';
 
 /**
  * Feature flag: geolocation-based personalization.
  * ---------------------------------------------------------------------------
- * Declared as a Workers variable in `wrangler.jsonc` under `vars`, so it is a
- * real environment variable you can see and edit in the Cloudflare dashboard.
- * It is read HERE, at build time, because the thing it controls —
+ * Declared in `cloudflare.config.ts` and deployed as the GEO_PERSONALIZATION
+ * Workers variable, so you can see it in the Cloudflare dashboard. It is used
+ * HERE, at build time, because the thing it controls —
  * `export const prerender` on `src/pages/index.astro` — is resolved when the
  * site is built, not when a request arrives. A runtime `env.X` lookup inside
  * the Worker could never turn `/` back into a static file.
@@ -26,83 +26,28 @@ import { buildSitemapLastmodMap, listFeaturedImages, noIndexRoutes } from './src
  *          the language picker and the hreflang graph all remain: they are
  *          static files and cost nothing.
  *
- * `process.env` wins over the wrangler value so a build can be checked both
- * ways without editing committed config:
- *   GEO_PERSONALIZATION=FALSE npm run build
+ * `process.env.GEO_PERSONALIZATION` overrides the committed value (resolved in
+ * cloudflare.config.ts), so a build can be checked both ways:
+ *   GEO_PERSONALIZATION=TRUE npm run build
  */
-function readWranglerVar(name) {
-  const override = process.env[name];
-  if (override !== undefined) return override;
-
-  const raw = readFileSync(new URL('./wrangler.jsonc', import.meta.url), 'utf8');
-  return JSON.parse(stripJsonComments(raw))?.vars?.[name];
-}
 
 /**
- * Strip // and /* *\/ comments from JSONC while respecting string literals, so
- * a `//` inside a URL in a comment — or inside a real value — is not mangled.
- */
-function stripJsonComments(input) {
-  let out = '';
-  let inString = false;
-  let inLine = false;
-  let inBlock = false;
-
-  for (let i = 0; i < input.length; i++) {
-    const char = input[i];
-    const next = input[i + 1];
-
-    if (inLine) {
-      if (char === '\n') { inLine = false; out += char; }
-      continue;
-    }
-    if (inBlock) {
-      if (char === '*' && next === '/') { inBlock = false; i++; }
-      continue;
-    }
-    if (inString) {
-      out += char;
-      if (char === '\\') { out += next; i++; continue; }
-      if (char === '"') inString = false;
-      continue;
-    }
-    if (char === '"') { inString = true; out += char; continue; }
-    if (char === '/' && next === '/') { inLine = true; i++; continue; }
-    if (char === '/' && next === '*') { inBlock = true; i++; continue; }
-    out += char;
-  }
-  return out;
-}
-
-const GEO_PERSONALIZATION = String(readWranglerVar('GEO_PERSONALIZATION')).toUpperCase() === 'TRUE';
-
-/**
- * The two settings must move together, so a mismatch fails the build loudly
- * instead of shipping a homepage that 404s only in a browser.
- *
- * `run_worker_first` is the documented opt-out of asset-first routing, so it
- * stays commented out while the site is assets-only — the config should
- * describe what actually deploys. But with `/` on-demand it is mandatory:
- * without it, navigation requests are served `404.html` before the Worker runs
- * (curl still succeeds, which is what makes the bug so easy to miss).
- *
- * Wrangler enforces the other direction itself, rejecting `run_worker_first`
- * when no Worker script exists, so only this case needs checking here.
+ * With `/` on demand, `runWorkerFirst: ["/"]` is mandatory: without it,
+ * navigation requests are served `404.html` before the Worker runs (curl still
+ * succeeds, which is what makes the bug so easy to miss). cloudflare.config.ts
+ * derives it from the flag; this check keeps a later edit there from breaking
+ * that link silently.
  */
 function assertRunWorkerFirstMatchesFlag() {
   if (!GEO_PERSONALIZATION) return;
-
-  const assets = JSON.parse(stripJsonComments(readFileSync(new URL('./wrangler.jsonc', import.meta.url), 'utf8')))?.assets;
-  if (assets?.run_worker_first?.includes('/')) return;
+  if (cloudflareConfig.worker?.assets?.runWorkerFirst?.includes('/')) return;
 
   throw new Error(
-    'GEO_PERSONALIZATION is enabled, but assets.run_worker_first is not set to ["/"] in wrangler.jsonc.\n\n' +
+    'GEO_PERSONALIZATION is enabled, but worker.assets.runWorkerFirst does not include "/" in cloudflare.config.ts.\n\n' +
       '  With `/` rendered on demand there is no index.html for it, and navigation requests\n' +
       '  (Sec-Fetch-Mode: navigate) are served 404.html before the Worker runs. The homepage\n' +
       '  would 404 on a hard refresh while curl still returned 200.\n\n' +
-      '  Fix: uncomment this line in wrangler.jsonc, inside "assets":\n\n' +
-      '      "run_worker_first": ["/"]\n\n' +
-      '  Remember the comma on the preceding "not_found_handling" line.\n' +
+      '  Fix: restore `...(GEO_PERSONALIZATION ? { runWorkerFirst: ["/"] } : {})` inside worker.assets.\n' +
       '  To go back to the free assets-only deploy instead, set GEO_PERSONALIZATION to "FALSE".',
   );
 }

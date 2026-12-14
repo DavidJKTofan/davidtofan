@@ -8,11 +8,11 @@
 #   ./scripts/update-deps.sh --apply --latest# bump to @latest, majors included
 #
 # Safety contract — this script will NEVER:
-#   * run `wrangler deploy` (only ever `--dry-run`), or contact the Cloudflare API
+#   * run `cf deploy` (only ever `--dry-run`), or contact the Cloudflare API
 #   * run any `git` write command, commit, push, or tag
-#   * edit wrangler.jsonc, astro.config.mjs, public/_headers or any src/ file
-#   * delete .wrangler/ (local KV + deploy state) or your .dev.vars
-#   * kill a wrangler/astro dev server it did not start itself
+#   * edit cloudflare.config.ts, astro.config.mjs, public/_headers or any src/ file
+#   * delete .cloudflare/state/ (local KV state) or your .dev.vars
+#   * kill a dev or preview server it did not start itself
 # On any verification failure in --apply mode it restores package.json and
 # package-lock.json and reinstalls, leaving the tree as it found it.
 
@@ -28,6 +28,8 @@ BACKUP="$WORK_DIR/backup-$STAMP"
 
 MODE="check"; LATEST=0; FORCE=0; KEEP_DIST=0
 DEV_PID=""; DEV_PORT=""
+# Where `cf build` writes the static assets (formerly dist/client).
+OUT_ASSETS=".cloudflare/output/v1/workers/default/assets"
 FAILURES=0; WARNINGS=0
 declare -a REPORT_LINES=()
 
@@ -78,7 +80,7 @@ run() { log "\$ $*"; "$@" >>"$LOG" 2>&1; }
 # ---------------------------------------------------------------- cleanup
 stop_dev() {
   if [ -n "$DEV_PID" ] && kill -0 "$DEV_PID" 2>/dev/null; then
-    # Kill the whole process group we started (wrangler spawns workerd).
+    # Kill the whole process group we started (astro preview spawns workerd).
     kill -TERM "-$DEV_PID" 2>/dev/null || kill -TERM "$DEV_PID" 2>/dev/null || true
     sleep 2
     kill -KILL "-$DEV_PID" 2>/dev/null || true
@@ -155,7 +157,7 @@ if [ -n "$REQUIRED_NODE" ]; then
   fi
 fi
 
-for f in package.json wrangler.jsonc astro.config.mjs; do
+for f in package.json cloudflare.config.ts astro.config.mjs; do
   [ -f "$f" ] || { bad "missing $f — is this the right repo?"; exit 1; }
 done
 ok "project files present"
@@ -201,11 +203,11 @@ fs.writeFileSync(process.argv[1],JSON.stringify(out,null,2));
 
 WORKERD_DATE="$(workerd_compat_date)"
 CONFIGURED_DATE="$(node -e "
-const s=require('fs').readFileSync('wrangler.jsonc','utf8').replace(/^\s*\/\/.*$/gm,'');
-const m=s.match(/\"compatibility_date\"\s*:\s*\"([0-9-]+)\"/); console.log(m?m[1]:'');
+const s=require('fs').readFileSync('cloudflare.config.ts','utf8').replace(/^\s*\/\/.*$/gm,'');
+const m=s.match(/compatibilityDate\s*:\s*[\"']([0-9-]+)[\"']/); console.log(m?m[1]:'');
 ")"
-note "wrangler.jsonc compatibility_date : ${CONFIGURED_DATE:-<none>}"
-note "newest date installed workerd has : ${WORKERD_DATE:-<unknown>}"
+note "cloudflare.config.ts compatibilityDate : ${CONFIGURED_DATE:-<none>}"
+note "newest date installed workerd has     : ${WORKERD_DATE:-<unknown>}"
 
 # ================================================================ 3. outdated
 section "Available updates"
@@ -241,7 +243,7 @@ if [ "$MODE" = "check" ]; then
   say "  compatibility_date           : ${CONFIGURED_DATE:-<none>}"
   if [ -n "$WORKERD_DATE" ] && [ "$CONFIGURED_DATE" != "$WORKERD_DATE" ]; then
     say "  ${C_Y}Suggested compatibility_date : $WORKERD_DATE${C_RST} (matches installed workerd)"
-    say "  Review the flags that changed, then edit wrangler.jsonc by hand:"
+    say "  Review the flags that changed, then edit cloudflare.config.ts by hand:"
     say "    https://developers.cloudflare.com/workers/configuration/compatibility-flags/"
   else
     say "  compatibility_date already matches the installed workerd"
@@ -292,19 +294,18 @@ else
   fi
 fi
 
-# ---- npm 11 lifecycle-script approval (esbuild + workerd are required) ----
+# ---- npm 11 lifecycle-script approval (workerd is required) ----
 section "Install scripts (npm 11+)"
 if npm install-scripts ls >/dev/null 2>&1; then
-  PENDING="$(npm install-scripts ls 2>&1 | grep -cE '^\s+(esbuild|workerd)@' || true)"
+  PENDING="$(npm install-scripts ls 2>&1 | grep -cE '^\s+workerd@' || true)"
   if [ "${PENDING:-0}" -gt 0 ]; then
-    note "approving esbuild + workerd (required: astro build / wrangler dev need their binaries)"
-    run npm install-scripts approve esbuild || true
+    note "approving workerd (required: prerendering, astro preview and cf dev run on it)"
     run npm install-scripts approve workerd || true
-    STILL="$(npm install-scripts ls 2>&1 | grep -cE '^\s+(esbuild|workerd)@' || true)"
+    STILL="$(npm install-scripts ls 2>&1 | grep -cE '^\s+workerd@' || true)"
     if [ "${STILL:-0}" -gt 0 ]; then
       warn "some install scripts are still pending — run: npm install-scripts ls"
     else
-      ok "esbuild + workerd approved"
+      ok "workerd approved"
     fi
   else
     ok "nothing pending"
@@ -314,7 +315,6 @@ else
 fi
 
 # native binaries must actually exist or nothing downstream works
-if [ -d node_modules/@esbuild ] || [ -d node_modules/esbuild/bin ]; then ok "esbuild binary present"; else warn "esbuild binary missing"; fi
 if ls node_modules/@cloudflare/workerd-*/bin >/dev/null 2>&1; then ok "workerd binary present"; else warn "workerd binary missing"; fi
 
 # ================================================================ 6. verify
@@ -325,34 +325,49 @@ if [ "$FAILURES" -eq 0 ]; then
   if grep -qiE '^\s*\[?(error|ERR)' "$LOG"; then :; fi
   PAGES="$(grep -oE '[0-9]+ page\(s\) built' "$LOG" | tail -1 || true)"
   [ -n "$PAGES" ] && note "$PAGES"
-  [ -d dist/client ] && ok "dist/client produced" || bad "dist/client missing after build"
+  [ -d "$OUT_ASSETS" ] && ok "$OUT_ASSETS produced" || bad "$OUT_ASSETS missing after build"
 fi
 
-section "Verifying Wrangler bundle (no deploy)"
+section "Verifying cf Build Output (no deploy)"
 if [ "$FAILURES" -eq 0 ]; then
-  if run npx wrangler deploy --dry-run; then
-    ok "wrangler deploy --dry-run"
+  if run npx cf deploy --prebuilt --dry-run; then
+    ok "cf deploy --prebuilt --dry-run"
     FILES="$(grep -oE 'Read [0-9]+ files' "$LOG" | tail -1 || true)"; [ -n "$FILES" ] && note "$FILES"
   else
-    bad "wrangler deploy --dry-run FAILED"
+    bad "cf deploy --prebuilt --dry-run FAILED"
   fi
 
-  if run npx wrangler check startup; then
-    BUNDLE="$(grep -oE 'Bundle: [0-9.]+ KiB / gzip: [0-9.]+ KiB' "$LOG" | tail -1 || true)"
-    ok "wrangler check startup${BUNDLE:+ — $BUNDLE}"
+  # `cf workers check` profiles a Worker bundle. In the default assets-only
+  # state there is none (the command refuses), so there is nothing to measure.
+  if [ -d .cloudflare/output/v1/workers/default/bundle ]; then
+    CHECK_JSON="$WORK_DIR/startup-$STAMP.json"
+    if npx cf workers check --prebuilt >"$CHECK_JSON" 2>>"$LOG"; then
+      BUNDLE="$(node -e '
+        const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
+        const kib=b=>(b/1024).toFixed(2)+" KiB";
+        console.log("bundle "+kib(r.bundle.sizeBytes)+" / gzip "+kib(r.bundle.gzipSizeBytes)+", startup "+r.startup.activeTimeMs+" ms active");
+      ' "$CHECK_JSON" 2>/dev/null || true)"
+      ok "cf workers check${BUNDLE:+ — $BUNDLE}"
+    else
+      warn "cf workers check did not complete (non-fatal)"
+    fi
+    rm -f "$CHECK_JSON"
   else
-    warn "wrangler check startup did not complete (non-fatal)"
+    ok "cf workers check skipped — assets-only build, no Worker bundle to profile"
   fi
   rm -f worker-startup.cpuprofile
 fi
 
 # ================================================================ 7. smoke test
-section "Serving the build (wrangler dev smoke test)"
+section "Serving the build (astro preview smoke test)"
 if [ "$FAILURES" -eq 0 ]; then
   DEV_PORT="$(free_port 8787)"
   note "port $DEV_PORT"
+  # astro preview serves the Build Output in workerd, applying _headers and
+  # _redirects like production. --ignore-lock keeps it in the foreground and
+  # independent of any preview server you already have running.
   set -m
-  npx wrangler dev --port "$DEV_PORT" >>"$LOG" 2>&1 &
+  npx astro preview --port "$DEV_PORT" --host 127.0.0.1 --ignore-lock >>"$LOG" 2>&1 &
   DEV_PID=$!
   set +m
 
@@ -364,9 +379,9 @@ if [ "$FAILURES" -eq 0 ]; then
   done
 
   if [ "$READY" -ne 1 ]; then
-    bad "wrangler dev did not become ready on port $DEV_PORT"
+    bad "astro preview did not become ready on port $DEV_PORT"
   else
-    ok "wrangler dev ready"
+    ok "astro preview ready"
     B="http://127.0.0.1:$DEV_PORT"
     pass=0; fail=0
     check_route() {
@@ -392,7 +407,7 @@ if [ "$FAILURES" -eq 0 ]; then
     [ "$fail" -eq 0 ] && ok "routes: $pass/$((pass+fail)) passed" || bad "routes: $fail failed"
 
     # Regression guard: overlapping _headers rules silently duplicate values.
-    ASSET="$(ls dist/client/_astro/*.png 2>/dev/null | head -1 | sed 's|dist/client||' || true)"
+    ASSET="$(ls "$OUT_ASSETS"/_astro/*.png 2>/dev/null | head -1 | sed "s|^$OUT_ASSETS||" || true)"
     if [ -n "$ASSET" ]; then
       H="$(curl -sI -m 15 "$B$ASSET" || true)"
       CC_N="$(printf '%s' "$H" | grep -ic '^cache-control:' || true)"
@@ -407,7 +422,7 @@ if [ "$FAILURES" -eq 0 ]; then
 
     # Regression guard: internal page links must carry their trailing slash, or
     # every click costs a 307 from html_handling: auto-trailing-slash.
-    SLASHLESS="$(grep -rhoE 'href="/[^"#?]*[^/"#?]"' dist/client --include='*.html' \
+    SLASHLESS="$(grep -rhoE 'href="/[^"#?]*[^/"#?]"' "$OUT_ASSETS" --include='*.html' \
       | grep -vE '\.[A-Za-z0-9]+"$' | sort -u | head -5 | tr '\n' ' ' || true)"
     if [ -z "$SLASHLESS" ]; then
       ok "links: every internal page link ends in a trailing slash"
@@ -448,14 +463,14 @@ console.log("\n  "+changed+" package(s) updated.");
 
 NEW_WORKERD_DATE="$(workerd_compat_date)"
 say ""
-say "  compatibility_date in wrangler.jsonc : ${CONFIGURED_DATE:-<none>}"
-say "  newest date installed workerd has    : ${NEW_WORKERD_DATE:-<unknown>}"
+say "  compatibilityDate in cloudflare.config.ts : ${CONFIGURED_DATE:-<none>}"
+say "  newest date installed workerd has         : ${NEW_WORKERD_DATE:-<unknown>}"
 if [ -n "$NEW_WORKERD_DATE" ] && [ "$CONFIGURED_DATE" != "$NEW_WORKERD_DATE" ]; then
-  add_report "Consider bumping compatibility_date to $NEW_WORKERD_DATE (this script never edits wrangler.jsonc)."
+  add_report "Consider bumping compatibilityDate to $NEW_WORKERD_DATE (this script never edits cloudflare.config.ts)."
   add_report "Read the flag changes first: https://developers.cloudflare.com/workers/configuration/compatibility-flags/"
 fi
 if node -e "const fs=require('fs');process.exit(JSON.parse(fs.readFileSync('package.json','utf8')).allowScripts?0:1)" 2>/dev/null; then
-  add_report "package.json 'allowScripts' pins exact versions — re-approve after esbuild/workerd bumps."
+  add_report "package.json 'allowScripts' pins exact versions — re-approve after workerd bumps."
 fi
 
 say ""
@@ -472,4 +487,4 @@ say "  Nothing was deployed and no git state was touched."
 say "  Review:  git diff package.json package-lock.json"
 say "  Log:     $LOG"
 say "  Backup:  $BACKUP"
-[ "$KEEP_DIST" -eq 0 ] && note "dist/ holds the freshly verified build; run npm run deploy when you are happy."
+[ "$KEEP_DIST" -eq 0 ] && note ".cloudflare/output/v1 holds the freshly verified build; run npm run deploy when you are happy."

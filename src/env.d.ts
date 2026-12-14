@@ -2,7 +2,7 @@
 
 /**
  * Build-time literal injected by the `define` block in astro.config.mjs from
- * the GEO_PERSONALIZATION Workers variable in wrangler.jsonc.
+ * the GEO_PERSONALIZATION flag in cloudflare.config.ts.
  */
 declare const __GEO_PERSONALIZATION__: boolean;
 
