@@ -246,6 +246,8 @@ Every request crosses three places where you can make a decision:
 2. **Edge.** Cloudflare's network scores each request, evaluates your security rules in a fixed order, and can run your own code in Snippets or Workers.
 3. **Origin.** Signals that passed the edge are forwarded as headers. The application can then make decisions that only it can make, such as resetting a password.
 
+[Layered Mitigation Approach: Client, Network, Backend](/articles/cloudflare-layered-mitigation-approach/) covers these three layers on their own, for fraud and bots in general, with an example security rules logic flow.
+
 Two more things sit beside this path:
 
 - **Internal tools and admin panels** shouldn't be reachable on it at all for anonymous users. They belong behind Cloudflare Access, and optimally only available via [private connectivity](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/private-net/).

@@ -576,6 +576,8 @@ The more fragmented your backends and the more spread out your users, the more a
 | [**C&A**](https://www.cloudflare.com/case-studies/c-and-a/) | Serverless e-commerce functions. | Absorbs 10x sale-day peaks without paying for idle capacity. |
 | [**Canva**](https://www.cloudflare.com/case-studies/canva/) | A programmable routing layer in front of hundreds of microservices, managed with Terraform. | Developers ship edge logic without coordinating backend changes. |
 
+Developers more broadly are moving the same way. In the [State of JavaScript 2026](https://2026.stateofjs.com/en-US/other-tools/#hosting) survey, 34% of the 2,198 respondents to the hosting question regularly host JavaScript or TypeScript apps on Cloudflare. That puts it second, just behind AWS at 37%, and three places higher than in the previous survey. Cloudflare Workers is now the most used [edge or serverless runtime](https://2026.stateofjs.com/en-US/other-tools/#edge_runtimes) in the survey, at 28%, having overtaken AWS Lambda (23%).
+
 ---
 
 ## Built for Developers Who Work with Agents

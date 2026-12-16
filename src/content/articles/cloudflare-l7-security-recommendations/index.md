@@ -1,7 +1,7 @@
 ---
 title: General Application Security Recommendations
 date: 2024-09-08
-modified: 2026-12-15
+modified: 2026-12-16
 description: "This guide provides non-exhaustive recommendations and general best practices to achieve a comprehensive L7 Application Security approach with Cloudflare."
 tags: ["application security", "cloudflare"]
 type: "article"
@@ -152,6 +152,18 @@ Why this matters for security:
 In general, in most cases you can create rules with the action set to "Log" for testing purposes. This allows you to review what it matches in the [Security Events](https://developers.cloudflare.com/waf/analytics/security-events/) and fine-tune it as needed before applying a more impactful action, such as "Block", "Managed Challenge", or even "SKIP".
 
 For more information, review the older article [Protecting OSI layers](/articles/protecting-osi-layers/).
+
+### **Layered Mitigation Approach**
+
+No single control stops fraud or agentic attacks. The strongest setups combine three layers:
+
+- **Client**: separate browsers from native apps and APIs. Hold apps and APIs to a positive security model with attestation-backed JWTs, and use [Turnstile](#turnstile) and [Precursor](https://developers.cloudflare.com/cloudflare-challenges/precursor/) in browsers.
+- **Network**: Cloudflare adds and aggregates signals, and enforces rules on requests and responses, with Snippets and Workers for custom logic.
+- **Backend**: the application combines forwarded signals with what only it knows, and sends signals back for Cloudflare to act on.
+
+[Layered Mitigation Approach: Client, Network, Backend](/articles/cloudflare-layered-mitigation-approach/) explains each layer, with diagrams and an example security rules logic flow that maps to the recommendations below.
+
+---
 
 ### **Rollout Approach and Choosing an Action**
 
@@ -1596,9 +1608,9 @@ Important distinctions:
 - **Low Bot Score** is a risk signal, not a complete fraud verdict. Stronger actions should combine Bot Score with endpoint sensitivity, method, velocity, Detection IDs, JA3/JA4, leaked credentials, session/user context, and business impact.
 - **User-Agent is not identity.** It is easy to spoof. Prefer Cloudflare-provided bot signals, request behavior, cryptographic or verified signals where available, and application context.
 
-#### Layered Mitigation Approach
+#### Bot Mitigation Checklist
 
-To effectively mitigate bot traffic, consider the following (non-exhaustive) layered-security approach:
+The [Layered Mitigation Approach](/articles/cloudflare-layered-mitigation-approach/) describes how client, network and backend work together. For bot traffic specifically, consider the following (non-exhaustive) checklist:
 
 - Allow ([skip](https://developers.cloudflare.com/waf/custom-rules/skip/)) [Verified Bots](https://developers.cloudflare.com/bots/concepts/bot/verified-bots/) or [Verified Bot Categories](https://developers.cloudflare.com/bots/concepts/bot/verified-bots/#legacy-categories).
 - Allow ([skip](https://developers.cloudflare.com/waf/custom-rules/skip/)) your `sitemap.xml`, `robots.txt` and RSS feed (if applicable) to everyone.
