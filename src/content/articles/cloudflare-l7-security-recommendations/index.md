@@ -815,7 +815,7 @@ Weaker signals, which other software sends too, belong in a separate rule that o
 
 #### Validate Rules before Deploying (Dry Run)
 
-The [Ruleset Engine](https://developers.cloudflare.com/ruleset-engine/) can validate a rule change before it is published. The dashboard does this automatically for Custom Rules and Rate Limiting Rules under **Security** > **Security rules**, and for rules created or updated under **Rules** > **Overview**. With the [Rulesets API](https://developers.cloudflare.com/ruleset-engine/rulesets-api/), append the `dry_run=true` query parameter to any write operation (`POST`, `PUT`, `PATCH`, `DELETE`, at Zone or Account level) to run the same validation and authorization checks as the real request, without creating, updating, deleting, or publishing anything. Validation covers the expression syntax and the availability of fields, functions, and operators, the action and its parameters, phase compatibility, token permissions, plan entitlements, rule quotas, and resources referenced by the rule (for example a [Custom List](https://developers.cloudflare.com/waf/tools/lists/custom-lists/)).
+The [Ruleset Engine](https://developers.cloudflare.com/ruleset-engine/) can validate a rule change before it is published. The dashboard does this automatically for Custom Rules and Rate Limiting Rules under **Security** > **Security rules**, and for rules created or updated under **Rules** > **Overview**. With the [Rulesets API](https://developers.cloudflare.com/ruleset-engine/rulesets-api/), append the `dry_run=true` query parameter to any write operation (`POST`, `PUT`, `PATCH`, `DELETE`, at Zone or Account level) to run the same validation and authorization checks as the real request, without creating, updating, deleting, or publishing anything. Validation covers the expression syntax and the availability of fields, functions, and operators, the action and its parameters, phase compatibility, token permissions, plan entitlements, rule quotas, and resources referenced by the rule (for example a [Custom List](https://developers.cloudflare.com/waf/tools/lists/custom-lists/)). A field from an add-on the zone doesn't have fails with a `not entitled` error that names the missing subscription, so a dry run also tells you whether an example from this article works on your plan before you deploy it.
 
 The API token needs the same [permission](https://developers.cloudflare.com/fundamentals/api/reference/permissions/) as the real change: **Zone** > **WAF** > **Edit**, scoped to the target Zone (or **Account** > **WAF** > **Edit** for account-level rulesets). The following example validates the intended WAF Custom Rules against the `http_request_firewall_custom` phase entry point of a Zone:
 
@@ -1062,7 +1062,7 @@ Expression Preview:
 
 With the same characteristics: _Header value of_: [`Cf-Client-Cert-Sha256`](https://developers.cloudflare.com/learning-paths/mtls/mtls-app-security/related-features/#rate-limiting-by-client-certificates)
 
-> _**Note**: the `Cf-Client-Cert-Sha256` header is only present once [client certificate forwarding](https://developers.cloudflare.com/ssl/client-certificates/forward-a-client-certificate/) has been enabled for the hostname via the API. Alternatively, use the _Custom_ characteristic with the [`cf.tls_client_auth.cert_fingerprint_sha256`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.tls_client_auth.cert_fingerprint_sha256/) field directly._
+> _**Note**: the `Cf-Client-Cert-Sha256` header is only present once [client certificate forwarding](https://developers.cloudflare.com/ssl/client-certificates/forward-a-client-certificate/) has been enabled for the hostname via the API. The mTLS fields themselves, such as [`cf.tls_client_auth.cert_fingerprint_sha256`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.tls_client_auth.cert_fingerprint_sha256/), work in rule expressions but are rejected as rate limiting characteristics, even through the Custom characteristic. The forwarded header is the way to count per certificate._
 
 Reference: [SHA-256 fingerprint of the certificate](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.tls_client_auth.cert_fingerprint_sha256/).
 
@@ -1346,7 +1346,7 @@ Admin paths return the same `404` whether a page is missing, forbidden or broken
 }
 ```
 
-Every other error gets one branded page, stored as a [custom error asset](https://developers.cloudflare.com/rules/custom-errors/#custom-error-assets) named `generic_error_page`:
+Every other error gets one branded page, stored as a [custom error asset](https://developers.cloudflare.com/rules/custom-errors/#custom-error-assets) named `generic_error_page`. Create the asset first: a rule that references a missing asset fails validation.
 
 ```json
 {
