@@ -1,7 +1,7 @@
 ---
 title: "Defending Against Agentic AI Attacks with Cloudflare"
 date: 2026-12-05
-modified: 2026-12-13
+modified: 2026-12-15
 description: "How a layered Cloudflare architecture and an evidence-grounded agentic SecOps harness help blue teams defend against ARTEX-style AI attacks."
 tags: ["application security", "artificial intelligence", "zero trust", "cloudflare"]
 type: "article"
@@ -116,6 +116,17 @@ Cloudforce One's [Modern Security Model](https://blog.cloudflare.com/adapting-to
 
 [CISA](https://www.cisa.gov/news-events/alerts/2026/11/30/defending-against-malicious-use-agentic-offensive-frameworks) reaches the same conclusion: AOFs increase the speed and scale of intrusions, not the set of techniques. Its "Actions to Take" have three parts: reduce exposure, improve detection of automated intrusions, and rehearse incident response.
 
+### What Detection Engineers Published
+
+[ThreatDefence](https://threatdefence.com/article/artex-agentic-attack-framework-detection-hunting) maintains a detection and hunting guide for ARTEX, compiled from vendor reports and its own review of the source code. It publishes the rules in an [open-source repository](https://github.com/ThreatDefence/agentic-attack-detections) under the MIT license: KQL, Sigma, Suricata and YARA rules, plus paste-ready [Cloudflare WAF expressions](https://github.com/ThreatDefence/agentic-attack-detections/tree/main/waf/cloudflare). These details matter at the edge:
+
+- **Default user agents.** Besides Microsoft's `artex-enrich/*` and `norma/*`, it lists strings such as `artex-pentest/1.0`, `artex-verify/1.0` and `scopeweaver`, and those of related frameworks such as HexStrike and CyberStrikeAI. It describes `norma/0.4` as hard-coded in the library ARTEX uses to read web pages, which other software uses too, and Go's default `Go-http-client` as common in ARTEX builds, and in much else.
+- **Probes.** Agents request deliberately nonexistent paths such as `/zzz-nonexistent-xyz123` to learn what a "not found" response looks like, and send OAuth callbacks with an invalid `state`. ThreatDefence also cites Wiz on a forged unsigned (`alg: none`) token sent to more than 60 single sign-on route variants within two minutes.
+- **Rhythm.** Password-spray bursts of 20 to 60 minutes, about one second between attempts, and a new user agent for each burst.
+- **Caveats.** The project calls every rule experimental and every match a lead, not a verdict. It challenges reported IP addresses instead of blocking them, because hosting addresses get reused, and warns that legitimate penetration testers use the same frameworks.
+
+User agents are trivial to spoof, so these markers support hunting and never replace behavior-based controls. A client that switches user agents every few minutes is a signal in itself. See [Hunt for Known ARTEX Defaults](/articles/cloudflare-l7-security-recommendations/#hunt-for-known-artex-defaults) and [Block Unsigned (alg: none) JWTs](/articles/cloudflare-l7-security-recommendations/#block-unsigned-alg-none-jwts).
+
 ### What It Means for Defenders
 
 | **WHAT AOFS DO** | **WHAT IT MEANS** | **WHERE CLOUDFLARE HELPS** |
@@ -131,7 +142,8 @@ Cloudforce One's [Modern Security Model](https://blog.cloudflare.com/adapting-to
 | Abuse legitimate features: bulk email, admin flags, password resets | Each request looks valid, so signatures don't fire | Rate limiting on high-impact endpoints; Access in front of admin functions |
 | Create accounts in bulk, enumerate users, read records one by one | Identity flows and lookups look valid one request at a time | Account Abuse Protection; Turnstile; per-session limits on record lookups; the same response for known and unknown accounts |
 | Send data out with `boto`, `rclone` or webhook services | Inbound rules never see it, because the requests leave your network | Gateway egress policies and logs |
-| Default names: user agents `artex-enrich/*` and `norma/*`, `artex-*` Workers, `ArtexProbe` accounts | Useful for hunting today, trivial to change | Hunt on them, but don't build your defense on them |
+| Forge unsigned (`alg: none`) tokens and try them on sign-in routes | Real clients never send unsigned tokens | JWT Validation; a rule that blocks unsigned tokens on any plan |
+| Default names: user agents such as `artex-enrich/*`, `norma/*` and `artex-pentest/1.0`, probe paths such as `/zzz-nonexistent-*`, `artex-*` Workers, `ArtexProbe` accounts | Useful for hunting today, trivial to change; a client that keeps switching user agents is a signal in itself | Log and hunt on them, but don't build your defense on them |
 
 Microsoft sums up the defense in three parts: reduce internet-facing exposure, secure credentials and secrets, and limit lateral movement paths. The rest of this article maps that to Cloudflare, layer by layer.
 
@@ -401,6 +413,7 @@ Rule-by-rule examples, including expressions, are in the [WAF Custom Rules](/art
 - [Mitigate likely Malicious Payloads](/articles/cloudflare-l7-security-recommendations/#mitigate-likely-malicious-payloads)
 - [Rate Limit Login Failures per JA4](/articles/cloudflare-l7-security-recommendations/#rate-limit-login-failures-per-ja4)
 - [Serve Generic Error Responses](/articles/cloudflare-l7-security-recommendations/#serve-generic-error-responses)
+- [Block Unsigned (alg: none) JWTs](/articles/cloudflare-l7-security-recommendations/#block-unsigned-alg-none-jwts)
 - [Hunt for Known ARTEX Defaults](/articles/cloudflare-l7-security-recommendations/#hunt-for-known-artex-defaults)
 
 ### Programmable Logic: Snippets and Workers
@@ -515,7 +528,7 @@ Every edge control in this article inspects traffic that arrives at your zone. R
 - **Send server traffic through Gateway.** Servers can run the [Cloudflare One Client in headless mode](https://developers.cloudflare.com/cloudflare-one/tutorials/deploy-client-headless-linux/). Hosts that can't run the client can egress through a [Cloudflare Mesh](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-mesh/) node (beta, formerly WARP Connector).
 - **Hunt in the HTTP logs.** [Gateway HTTP logs](https://developers.cloudflare.com/cloudflare-one/insights/logs/dashboard-logs/gateway-logs/) record the user agent of each request, and [Logpush](https://developers.cloudflare.com/logs/logpush/logpush-job/datasets/account/gateway_http/) sends them to your SIEM. Look for user agents that contain `rclone`, `Boto3` or `Botocore` on hosts with no reason to use those tools.
 - **Keep inspection exceptions narrow.** Gateway sees headers only on traffic it [decrypts](https://developers.cloudflare.com/cloudflare-one/traffic-controls/http-policies/tls-decryption/). Tools such as Boto3 use their own certificate store and fail on decrypted traffic. A common fix is a Do Not Inspect policy for `*.amazonaws.com`, which hides exactly the requests you are hunting. Where a host legitimately needs the tool, [add the certificate to the tool](https://developers.cloudflare.com/cloudflare-one/team-and-resources/devices/user-side-certificates/manual-deployment/) instead.
-- **Alert on new kinds of destinations.** GTIG recommends watching egress to webhook services, out-of-band testing (OAST) infrastructure, tunneling platforms, public file-transfer services, and AI platforms a workload doesn't need. ARTEX used webhook.site to fetch scripts and return results. The FBI adds outbound connections to LLM APIs and unfamiliar LLM proxies or resellers. Gateway's DNS and HTTP logs show these destinations.
+- **Alert on new kinds of destinations.** GTIG recommends watching egress to webhook services, out-of-band testing (OAST) infrastructure, tunneling platforms, public file-transfer services, and AI platforms a workload doesn't need. ARTEX used webhook.site to fetch scripts and return results. The FBI adds outbound connections to LLM APIs and unfamiliar LLM proxies or resellers. ThreatDefence lists IP geolocation lookups such as `api.db-ip.com` and callback services such as `oast.me` and `dnslog.cn`. Gateway's DNS and HTTP logs show these destinations.
 - **Block by destination, not by user agent.** `rclone` and `boto` both let the operator change the user agent. Egress policies that allow only the destinations each server needs stop the upload either way.
 - **Check your cloud audit logs.** Cloud providers usually record the user agent of API calls, including storage access when you log it. That shows stolen access keys being used from `boto` or `rclone`.
 
@@ -789,7 +802,7 @@ Do not create API tokens, deploy anything or change any rule until I approve a w
 - Block requests for sensitive files, API specs, source maps and diagnostic endpoints. Review response custom rules and Sensitive Data Detection.
 - Rate limit high-impact endpoints, such as email, password reset, account changes and record lookups.
 - Replace detailed origin errors with custom error rules that leave Cloudflare's block and challenge responses alone. Use one generic block response.
-- Log requests with known ARTEX defaults as an early warning, not as protection.
+- Log requests with known framework defaults, such as user agents, probe paths and request headers, as an early warning, not as protection. Block unsigned (`alg: none`) JWTs.
 
 **Origin**
 

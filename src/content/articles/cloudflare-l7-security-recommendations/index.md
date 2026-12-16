@@ -1,7 +1,7 @@
 ---
 title: General Application Security Recommendations
 date: 2024-09-08
-modified: 2026-12-13
+modified: 2026-12-15
 description: "This guide provides non-exhaustive recommendations and general best practices to achieve a comprehensive L7 Application Security approach with Cloudflare."
 tags: ["application security", "cloudflare"]
 type: "article"
@@ -50,6 +50,8 @@ Every expression below is written in the [Rules language](https://developers.clo
 - **Regular expressions are the last resort.** The [`matches`](https://developers.cloudflare.com/ruleset-engine/rules-language/operators/#regular-expression-matching) operator requires a Business plan or above, and a rule can contain at most 64 regular expressions. Prefer `contains`, `wildcard`, `starts_with()` and `ends_with()`. When you do need a regular expression, the [raw string syntax](https://developers.cloudflare.com/ruleset-engine/rules-language/values/#raw-string-syntax) (`r"..."`) avoids double escaping.
 - **Expressions have a size limit.** A rule expression can be at most [4,096 characters](https://developers.cloudflare.com/ruleset-engine/rules-language/expressions/#maximum-rule-expression-length) long. Move long sets of IP addresses, ASNs or hostnames into [Lists](https://developers.cloudflare.com/waf/tools/lists/), as in `ip.src in $allowed_ips`.
 - **Headers, cookies and query arguments are arrays.** `http.request.headers["x-api-key"]` returns every value of that header. Use [`any()`](https://developers.cloudflare.com/ruleset-engine/rules-language/functions/#any) with `[*]` to test each value, as in `any(http.request.headers["x-api-key"][*] eq "...")`, and `len(...) gt 0` to test whether the header is present at all. Write header names in lowercase.
+- **Some fields and functions do the work for you.** [`http.request.uri.path.extension`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/http.request.uri.path.extension/) is the lowercased file extension without the dot, and ignores the query string, so `http.request.uri.path.extension in {"sql" "bak"}` replaces case-sensitive `ends_with()` checks. [`has_key()`](https://developers.cloudflare.com/ruleset-engine/rules-language/functions/#has_key) tests whether a header exists: `has_key(http.request.headers, "x-api-key")`.
+- **Retire `cf.threat_score`.** The [field](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.threat_score/) is always `0` now, so an old rule that still relies on it never matches as intended. Use the bot score, WAF Attack Score or IP lists instead.
 
 Reference: [Expressions](https://developers.cloudflare.com/ruleset-engine/rules-language/expressions/), [Operators](https://developers.cloudflare.com/ruleset-engine/rules-language/operators/), [Values](https://developers.cloudflare.com/ruleset-engine/rules-language/values/), [Functions](https://developers.cloudflare.com/ruleset-engine/rules-language/functions/) and [Fields](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/).
 
@@ -60,6 +62,7 @@ The same path can be written in many ways: `/%68ello` is `/hello`. Automated too
 - **Normalize incoming URLs** is on by default. Keep it on. Cloudflare always merges successive slashes, even when it's off.
 - **Normalization type** defaults to _RFC-3986_. The _Cloudflare_ type also converts backslashes into forward slashes and merges successive slashes before applying RFC 3986.
 - **Normalize URLs to origin** is off by default, so the origin receives the URL as the client sent it. If the origin then decodes or collapses the path differently, the WAF and the application disagree about which path was requested. Consider turning it on unless your origin depends on the original URL. Cloudflare also recommends it when you use [custom cache keys](https://developers.cloudflare.com/cache/how-to/cache-keys/).
+- **Raw fields keep the original.** Rules see the normalized URL. To spot requests that tried path tricks, compare it with the `raw.` fields, such as [`raw.http.request.uri.path`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/raw.http.request.uri.path/). They keep the value the client sent, apart from some basic normalization by Cloudflare's HTTP server, and earlier rules can't change them.
 
 > _**Note**: following RFC 3986, neither normalization type decodes an encoded slash (`%2F`). If your origin decodes it, [normalize encoded slashes](https://developers.cloudflare.com/rules/transform/examples/normalize-encoded-slash/) with a URL Rewrite Rule so rules and origin see the same path._
 
@@ -237,7 +240,7 @@ Expression Preview:
 (cf.verified_bot_category in {"Search Engine Crawler" "Search Engine Optimization" "Monitoring & Analytics" "Academic Research" "Security" "Accessibility" "Webhooks" "Feed Fetcher" "Archiver"})
 ```
 
-> _**Note**: every request with a Verified Bot Category is by definition a Verified Bot, so `cf.bot_management.verified_bot or cf.verified_bot_category in {...}` is equivalent to `cf.bot_management.verified_bot` alone and skips **all** Verified Bots, including the `AI Crawler`, `AI Assistant`, `AI Search`, and `Aggregator` [categories](https://developers.cloudflare.com/bots/concepts/bot/verified-bots/#legacy-categories). Prefer explicitly listing the categories you want to allow. [`cf.verified_bot_category`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.verified_bot_category/) and [`cf.client.bot`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.client.bot/) are available on all plans, whereas `cf.bot_management.verified_bot` requires Bot Management._
+> _**Note**: every request with a Verified Bot Category is by definition a Verified Bot, so `cf.bot_management.verified_bot or cf.verified_bot_category in {...}` is equivalent to `cf.bot_management.verified_bot` alone and skips **all** Verified Bots, including the `AI Crawler`, `AI Assistant`, `AI Search`, and `Aggregator` [categories](https://developers.cloudflare.com/bots/concepts/bot/verified-bots/#legacy-categories). Prefer explicitly listing the categories you want to allow. [`cf.verified_bot_category`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.verified_bot_category/) and [`cf.client.bot`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.client.bot/) are available on all plans, whereas `cf.bot_management.verified_bot` requires Bot Management. Since July 1, 2026, agents that sign their requests with [Web Bot Auth](https://developers.cloudflare.com/bots/reference/bot-verification/web-bot-auth/) count as Verified Bots labeled as intermediary; with Bot Management, [`cf.bot_management.signed_agent`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.bot_management.signed_agent/) identifies them._
 
 References: [Verified Bots](https://developers.cloudflare.com/bots/concepts/bot/verified-bots/) and [Allow traffic from verified bots](https://developers.cloudflare.com/waf/custom-rules/use-cases/allow-traffic-from-verified-bots/).
 
@@ -341,6 +344,32 @@ Cloudflare recommends against blocking solely based on scores below `50`: block 
 
 Reference: [WAF attack score](https://developers.cloudflare.com/waf/detections/attack-score/).
 
+#### Block Malicious Uploads
+
+Attackers who find a file-upload flaw use it to plant web shells, and agentic attack tools do this automatically. With [malicious uploads detection](https://developers.cloudflare.com/waf/detections/malicious-uploads/) turned on, Cloudflare scans uploaded content objects with an antivirus engine and exposes the results as rule fields. The detection blocks nothing on its own; a rule acts on it:
+
+```text
+(cf.waf.content_scan.has_malicious_obj)
+```
+
+> _**Note**: on upload endpoints, also consider `cf.waf.content_scan.has_failed` (content that could not be scanned) and `cf.waf.content_scan.has_encrypted_obj` (password-protected archives, PDFs and Office files, which the scanner can't inspect). Start those with the Log action, since some legitimate uploads are encrypted. The **Add malicious uploads detection header** [Managed Transform](https://developers.cloudflare.com/rules/transform/managed-transforms/reference/#add-malicious-uploads-detection-header) passes the result to your origin. Scanning adds latency that grows with the size of the upload. Requires Enterprise with a paid add-on._
+
+Reference: [Malicious uploads example rules](https://developers.cloudflare.com/waf/detections/malicious-uploads/example-rules/).
+
+#### Protect LLM Endpoints from Prompt Injection
+
+If your application exposes a large language model (LLM), label its endpoint `cf-llm` in Web Assets and turn on [AI Security for Apps](https://developers.cloudflare.com/waf/detections/ai-security-for-apps/). It scores every prompt, and a low [`cf.llm.prompt.injection_score`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.llm.prompt.injection_score/) means a likely prompt injection:
+
+```text
+(cf.llm.prompt.injection_score lt 20)
+```
+
+Combining signals reduces false positives, for example `(cf.llm.prompt.injection_score lt 30 and cf.bot_management.score lt 20)` for injection attempts from automated clients. `cf.llm.prompt.pii_detected` keeps personal data out of prompts.
+
+> _**Note**: the score `100` means the prompt was not scored. AI Security for Apps currently inspects JSON request bodies (`application/json`) only, and rules see detection results but not the prompt text. Requires Enterprise._
+
+Reference: [Prompt injection detection](https://developers.cloudflare.com/waf/detections/ai-security-for-apps/prompt-injection/) and [AI Security for Apps example rules](https://developers.cloudflare.com/waf/detections/ai-security-for-apps/example-rules/).
+
 #### Handle Failed Detections
 
 Rules built on detections, such as WAF Attack Score, leaked credentials detection, content scanning, attack signature detection, and AI Security for Apps, only work if the detection produced a result. The [`cf.appsec.request.failed_detections`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.appsec.request.failed_detections/) field lists the detections that reported a failure for the request, so you can decide explicitly whether to let such requests through or not.
@@ -358,6 +387,12 @@ On sensitive endpoints, fail closed for the detections a rule relies on, for exa
 ```
 
 > _**Note**: the field is an array of detection IDs (`waf_content_scan`, `waf_score`, `waf_signature`, `waf_credential_check`, `llm_prompt_pii`, `llm_prompt_injection`, `llm_prompt_custom_topic`, `llm_prompt_unsafe_topic`), and `[]` when nothing failed. It is available on all plans in zone and account Custom Rules and Rate Limiting Rules, and in zone Request Header Transform Rules, for example to pass `join(cf.appsec.request.failed_detections, ",")` to your origin. It does not change how detections behave, and it does not unlock detections your plan does not include. Choose an action the client can handle; see [API / AJAX / XHR Requests](#api--ajax--xhr-requests)._
+
+Requests too large to inspect fully leave a similar gap. Rules see only the first part of a large request body (the limit depends on the plan), and a request with too many headers may not expose all of them. [`http.request.body.truncated`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/http.request.body.truncated/) (Enterprise) and [`http.request.headers.truncated`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/http.request.headers.truncated/) flag those requests, for example to fail closed on sign-in:
+
+```text
+(http.request.uri.path eq "/login" and http.request.method eq "POST" and (http.request.body.truncated or http.request.headers.truncated))
+```
 
 References: [Failed detections field](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.appsec.request.failed_detections/) and [changelog](https://developers.cloudflare.com/changelog/post/2026-10-09-failed-detections/).
 
@@ -459,6 +494,8 @@ A single case-insensitive regular expression could be easier to maintain (watch 
 
 > _**Note**: the `contains` operator is case-sensitive, so wrap the field in [`lower()`](https://developers.cloudflare.com/ruleset-engine/rules-language/functions/#lower) (otherwise `Python-urllib` would slip through). User-Agent strings are trivially spoofed: treat this rule as hygiene against unsophisticated tooling rather than as bot protection (see [Bot Management](#visibility-into-automated-bot-traffic)), and scope it to hostnames where no legitimate automation (your own APIs, partner integrations, monitoring) is expected._
 
+User agents lie; the TLS handshake lies less. A client that claims to be Chrome but negotiates TLS like a script is automation, whatever its user agent says. With Bot Management, compare its [JA4](https://developers.cloudflare.com/bots/additional-configurations/ja3-ja4-fingerprint/) fingerprint, and rely on the bot score and [JavaScript Detections](#mitigating-pretend-browsers-with-javascript-detections), which don't depend on the user agent. Without Bot Management, the [`cf.tls_client_hello_length`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.tls_client_hello_length/), [`cf.tls_client_ciphers_sha1`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.tls_client_ciphers_sha1/) and [`cf.tls_client_extensions_sha1`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.tls_client_extensions_sha1/) fields expose parts of the handshake in rule expressions. Browsers randomize parts of their handshake, so treat these as a way to pin down one scripted tool during an incident, not as a fingerprint. Spoofing has a tell of its own: a client that switches user agents every few minutes. Rules judge one request at a time, so hunt for that pattern in your logs.
+
 References: [Challenge bad bots](https://developers.cloudflare.com/waf/custom-rules/use-cases/challenge-bad-bots/) and [Operators](https://developers.cloudflare.com/ruleset-engine/rules-language/operators/).
 
 #### Restrict Access to Admin Areas and Internal Applications
@@ -490,8 +527,10 @@ Automated scanners constantly probe for configuration files, version control met
 Expression Preview:
 
 ```text
-((http.request.uri.path contains "/.git" or http.request.uri.path contains "/.svn" or http.request.uri.path contains "/.env" or http.request.uri.path contains "/.htaccess" or http.request.uri.path contains "/.htpasswd" or http.request.uri.path contains "/.DS_Store" or ends_with(http.request.uri.path, ".sql") or ends_with(http.request.uri.path, ".bak") or ends_with(http.request.uri.path, ".old") or http.request.uri.path in {"/wp-config.php" "/phpinfo.php"}) and not starts_with(http.request.uri.path, "/.well-known/"))
+((lower(http.request.uri.path) contains "/.git" or lower(http.request.uri.path) contains "/.svn" or lower(http.request.uri.path) contains "/.env" or lower(http.request.uri.path) contains "/.htaccess" or lower(http.request.uri.path) contains "/.htpasswd" or lower(http.request.uri.path) contains "/.ds_store" or lower(http.request.uri.path) contains "/.claude" or lower(http.request.uri.path) contains "/.cursor" or lower(http.request.uri.path) contains "/.mcp" or lower(http.request.uri.path) contains "/.vscode" or http.request.uri.path.extension in {"sql" "bak" "old"} or lower(http.request.uri.path) in {"/wp-config.php" "/phpinfo.php"}) and not starts_with(http.request.uri.path, "/.well-known/"))
 ```
+
+AI coding assistants added a new class of sensitive files. Files such as `.claude/settings.json`, `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json` can hold API keys and MCP server credentials, and [agentic attack detections](https://github.com/ThreatDefence/agentic-attack-detections/tree/main/waf/cloudflare) now look for requests for them. `lower()` also catches `/.GIT` and similar variants, which case-insensitive servers would serve, and `http.request.uri.path.extension` is already lowercased.
 
 > _**Note**: keep `/.well-known/` reachable, as it is used by ACME (HTTP DCV) certificate validation, `security.txt`, and similar standards. Adjust the list to your stack, and remember that the real fix is to not have these files on the origin server at all._
 
@@ -569,6 +608,18 @@ Real clients rarely send a broken token, while tools that test forged or replaye
 
 References: [WAF custom rule examples for JWT Validation](https://developers.cloudflare.com/api-shield/security/jwt-validation/#waf-custom-rule-examples) and [Configure JWT validation via the API](https://developers.cloudflare.com/api-shield/security/jwt-validation/api/).
 
+#### Block Unsigned (alg: none) JWTs
+
+A JWT whose header says `"alg": "none"` carries no signature, so an application that accepts one trusts whatever claims it contains. Attack tools send such tokens to find out whether anything does: [ThreatDefence](https://threatdefence.com/article/artex-agentic-attack-framework-detection-hunting), citing Wiz, reports a forged unsigned token sent to more than 60 single sign-on route variants within two minutes. Real clients don't send unsigned tokens, so blocking them is cheap, and it works on every plan, without API Shield:
+
+```text
+(any(http.request.headers["authorization"][*] contains "eyJhbGciOiJub25lI") or any(http.request.headers["authorization"][*] contains "eyJhbGciOiJOb25lI") or any(http.request.headers["authorization"][*] contains "eyJhbGciOiJOT05FI") or any(http.request.headers["authorization"][*] contains "eyJhbGciOiAibm9uZSI") or any(http.request.headers["authorization"][*] contains "eyJ0eXAiOiJKV1QiLCJhbGciOiJub25lI") or http.request.uri.query contains "eyJhbGciOiJub25lI" or http.cookie contains "eyJhbGciOiJub25lI")
+```
+
+> _**Note**: a JWT header is Base64url-encoded JSON, and `eyJhbGciOiJub25lI` is how `{"alg":"none"` begins once encoded. The other strings cover `None`, `NONE`, a space after the colon, and a leading `"typ":"JWT"`. Other key orders and spacing encode differently, so the rule catches the common forms, not every one. Base64 is case-sensitive, which is why this rule doesn't use `lower()`. [JWT Validation](#enforce-jwt-validation) rejects every unsigned token, since no configured key matches it. If one of your applications accepts unsigned tokens by design, fix the application and keep this rule in Log mode meanwhile._
+
+References: [RFC 7519: JSON Web Token](https://www.rfc-editor.org/rfc/rfc7519) and [Agentic attack detections for Cloudflare](https://github.com/ThreatDefence/agentic-attack-detections/tree/main/waf/cloudflare).
+
 #### User-Specific JWT Claim Mitigation
 
 To enhance the security of your API endpoints that rely on JSON Web Tokens (JWT), you can create rules targeting specific JWT claims, such as the user claim.
@@ -599,7 +650,7 @@ Expression Preview:
 (cf.bot_management.score lt 30 and not cf.bot_management.verified_bot and not cf.bot_management.static_resource)
 ```
 
-Once the traffic is understood, a common baseline is to _Block_ definitely automated traffic (`cf.bot_management.score eq 1`) and to _Managed Challenge_ likely automated traffic (scores `2`–`29`), always excluding Verified Bots and explicitly exempting your own API and mobile app traffic (i.e. `and not starts_with(http.request.uri.path, "/api/")`), which cannot solve [Challenges](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/#compatibility-limitations). Customers without Enterprise Bot Management should use [Super Bot Fight Mode](https://developers.cloudflare.com/bots/get-started/super-bot-fight-mode/) instead.
+Once the traffic is understood, a common baseline is to _Block_ definitely automated traffic (`cf.bot_management.score eq 1`) and to _Managed Challenge_ likely automated traffic (scores `2`–`29`), always excluding Verified Bots and explicitly exempting your own API and mobile app traffic (i.e. `and not starts_with(http.request.uri.path, "/api/")`), which cannot solve [Challenges](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/#compatibility-limitations). Customers without Enterprise Bot Management should use [Super Bot Fight Mode](https://developers.cloudflare.com/bots/get-started/super-bot-fight-mode/) instead. [Corporate proxies](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.bot_management.corporate_proxy/) and secure web gateways can look automated; if your users sit behind one, exclude them with `and not cf.bot_management.corporate_proxy`.
 
 References: [Bot Management variables](https://developers.cloudflare.com/bots/reference/bot-management-variables/) and [Challenge bad bots](https://developers.cloudflare.com/waf/custom-rules/use-cases/challenge-bad-bots/).
 
@@ -655,7 +706,7 @@ Expression Preview:
 (http.host eq "www.example.com" and starts_with(http.request.uri.path, "/login") and http.request.method in {"POST"} and any(cf.bot_management.detection_ids[*] in {201326592}))
 ```
 
-> _**Note**: Detection ID `201326592` flags clients making a suspicious amount of login failures, `201326593` a suspicious amount of login attempts. Cloudflare detects common login endpoints automatically; label non-traditional ones with `cf-log-in` using [Endpoint Labels](https://developers.cloudflare.com/api-shield/management-and-monitoring/endpoint-labels/) so the detections apply to them._
+> _**Note**: Detection ID `201326592` flags clients making a suspicious amount of login failures, `201326593` a suspicious amount of login attempts. Cloudflare detects common login endpoints automatically; label non-traditional ones with `cf-log-in` using [Endpoint Labels](https://developers.cloudflare.com/api-shield/management-and-monitoring/endpoint-labels/) so the detections apply to them. With labels in place, [`cf.web_asset.labels`](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.web_asset.labels/) lets a rule target every labeled sign-in endpoint instead of a hard-coded path: `any(cf.web_asset.labels[*] == "cf-log-in")`._
 
 Reference: [Account takeover detections](https://developers.cloudflare.com/bots/additional-configurations/detection-ids/account-takeover-detections/) and [Turnstile](https://developers.cloudflare.com/turnstile/).
 
@@ -741,13 +792,26 @@ Reference: [CF-Connecting-IP in Worker subrequests](https://developers.cloudflar
 
 #### Hunt for Known ARTEX Defaults
 
-Agentic offensive frameworks leave default markers. [Microsoft](https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/) lists the ARTEX user agents `artex-enrich/*`, for its page title lookups, and `norma/*`, for its agents' built-in web fetch tool. [GTIG](https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks) saw ARTEX write files named `artex-probe-*`. A rule with the Log action turns these into an early warning:
+Agentic offensive frameworks leave default markers. [Microsoft](https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/) lists the ARTEX user agents `artex-enrich/*`, for its page title lookups, and `norma/*`, for its agents' built-in web fetch tool. [GTIG](https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks) saw ARTEX write files named `artex-probe-*`. [ThreatDefence](https://threatdefence.com/article/artex-agentic-attack-framework-detection-hunting) collects many more from vendor reports and the source code:
+
+- user agents such as `artex-pentest/1.0` and `scopeweaver`, and those of related frameworks such as HexStrike, CyberStrikeAI and AntiFox
+- deliberately nonexistent paths such as `/zzz-nonexistent-xyz123`, which an agent requests to learn what your "not found" response looks like
+- an OAuth callback probe with `state=notvalidb64!!`
+- an `X-ARTX-KEY` request header
+
+High-confidence markers, which no legitimate client has a reason to send:
 
 ```text
-(lower(http.user_agent) contains "artex" or starts_with(lower(http.user_agent), "norma/") or lower(http.request.uri.path) contains "artex-probe")
+(lower(http.user_agent) contains "artex" or lower(http.user_agent) contains "scopeweaver" or lower(http.user_agent) contains "spa-api-recon" or lower(http.user_agent) contains "antifox" or lower(http.user_agent) contains "hexstrike" or lower(http.user_agent) contains "cyberstrikeai" or lower(http.request.uri) contains "artex-probe" or lower(http.request.uri) contains "zzz-nonexistent" or lower(http.request.uri) contains "zzz_nonexistent" or lower(http.request.uri) contains "notexist-xyz" or lower(http.request.uri) contains "state=notvalidb64" or has_key(http.request.headers, "x-artx-key"))
 ```
 
-> _**Note**: treat this as hunting, not protection. Microsoft notes that operators change these defaults to evade static rules, and there are hundreds of forks. Behavior-based rules, such as [rate limits that count failures](#rate-limit-login-failures-per-ja4), do the protecting. The Log action requires Enterprise; on other plans, filter [Security Analytics](https://developers.cloudflare.com/waf/analytics/security-analytics/) by the same conditions. For the wider picture, see [Defending Against Agentic AI Attacks with Cloudflare](/articles/defending-against-agentic-ai-attacks-cloudflare/)._
+Weaker signals, which other software sends too, belong in a separate rule that only logs. `norma/0.4`, for example, comes from a page-reading library that other software uses too:
+
+```text
+(starts_with(lower(http.user_agent), "norma/") or lower(http.user_agent) contains "reconprobe/" or lower(http.user_agent) contains "azure-toolkit/")
+```
+
+> _**Note**: treat both as hunting, not protection. User agents are trivial to spoof, Microsoft notes that operators change these defaults to evade static rules, and there are hundreds of forks. Behavior-based rules, such as [rate limits that count failures](#rate-limit-login-failures-per-ja4), do the protecting. Start with the Log action, which requires Enterprise; on other plans, filter [Security Analytics](https://developers.cloudflare.com/waf/analytics/security-analytics/) by the same conditions. ThreatDefence's own rules block the high-confidence markers. If you do the same, exempt your own penetration testers, who may use the same frameworks. Its [open-source repository](https://github.com/ThreatDefence/agentic-attack-detections/tree/main/waf/cloudflare) generates these expressions from a maintained list, which is easier to keep current than a hand-written rule. It also offers a list of reported IP addresses, which it challenges instead of blocking because hosting addresses get reused, and it calls every rule experimental and every match a lead, not a verdict. For the wider picture, see [Defending Against Agentic AI Attacks with Cloudflare](/articles/defending-against-agentic-ai-attacks-cloudflare/)._
 
 #### Validate Rules before Deploying (Dry Run)
 
