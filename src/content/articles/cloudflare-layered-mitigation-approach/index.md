@@ -1,6 +1,7 @@
 ---
 title: "Layered Mitigation Approach: Client, Network, Backend"
 date: 2026-12-16
+modified: 2026-12-17
 description: "How to combine client, network and backend signals with Cloudflare to mitigate fraud and agentic attacks, with an example security rules logic flow."
 tags: ["application security", "cloudflare"]
 type: "article"
@@ -19,7 +20,8 @@ Some features mentioned require Enterprise add-ons, such as [Bot Management](htt
 
 ## TL;DR
 
-- **Classify the client first.** Browsers and native apps need different controls. A rule built for browser traffic shouldn't decide about your own mobile app.
+- **Classify the client first.** Browsers, native apps and internal tools need different controls. A rule built for browser traffic shouldn't decide about your own mobile app, and admin or partner tools belong behind an identity gate.
+- **Don't trust a single signal.** Let the verified bots and trusted callers you want through first. Then weigh the bot score against detection IDs, Attack Score and Application Profiles instead of blocking on the score alone, and rate limit every lane.
 - **Hold apps and APIs to a positive security model.** Attestation-backed, short-lived JWTs validated at the edge replace guesswork, so the heuristics only have to work for browsers.
 - **Use client-side signals in browsers.** Turnstile with Siteverify on identity flows, pre-clearance for the web app's API calls, and Precursor across the session.
 - **Let the network aggregate.** Count by session, JWT claim, TLS fingerprints or Clearance UUID instead of IP address, and enforce rules on both requests and responses.
@@ -111,11 +113,15 @@ Each layer sees what the others can't. Combined, they allow strict controls wher
 
 ## Client: Separate Web from Mobile and APIs
 
-Classify the client surface before trusting a score. Browsers and native apps need different controls:
+Classify the client surface before trusting a score. Browsers, native apps and internal tools need different controls:
 
 - **Separate the surfaces.** Serve browser and API traffic from their own hostnames or path prefixes, such as `www.` and `api.`, so every rule can target one surface. See [Allow APIs](/articles/cloudflare-l7-security-recommendations/#allow-apis) and [Block Fallthrough API Requests](/articles/cloudflare-l7-security-recommendations/#block-fallthrough-api-requests).
 - **Mobile apps and APIs: positive security model.** A native app can't run [JavaScript Detections](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/javascript-detections/) or solve a challenge, and Bot Management [can be more sensitive to mobile traffic](https://developers.cloudflare.com/waf/custom-rules/use-cases/challenge-bad-bots/#adjust-for-mobile-traffic). Have the client prove its identity instead: the app attests itself with [Apple App Attest](https://developer.apple.com/documentation/devicecheck) or [Google Play Integrity](https://developer.android.com/google/play/integrity), your backend issues short-lived JWTs only to attested installs, and [JWT Validation](/articles/cloudflare-l7-security-recommendations/#enforce-jwt-validation) checks every request at the edge. Add [Schema Validation](https://developers.cloudflare.com/api-shield/security/schema-validation/) and, for clients you control, [mTLS](/articles/cloudflare-l7-security-recommendations/#mutual-tls-authentication). A request without a valid token is blocked, whatever its bot score.
-- **Then focus on the web.** Once API and app traffic is held to a positive model, the heuristic controls (bot score, challenges, client-side signals) only need to work for browsers, where they work best.
+- **Internal and partner tools: identity first.** Admin consoles, partner portals and file-transfer interfaces serve a known set of callers, so they don't need bot heuristics at all. Put them behind an [identity-gated edge](https://developers.cloudflare.com/reference-architecture/architectures/identity-gated-edge/): [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/) authenticates every caller before the application, and [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) or a restricted origin connection leaves no path around it. The application still authorizes every action, because Access controls who gets in, not what each record allows (see [Internal Tools and Admin Panels](/articles/defending-against-agentic-ai-attacks-cloudflare/#internal-tools-and-admin-panels-the-identity-gated-edge)). Match the credential to the caller:
+  - People sign in through your identity provider, with MFA.
+  - Each service or autonomous agent gets its own [service token](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/) or [mTLS](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/mutual-tls-authentication/) certificate.
+  - Agents that act for a user use [Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/) (beta).
+- **Then focus on the web.** Once app and API traffic is held to a positive model, and internal tools to an identity gate, the heuristic controls (bot score, challenges, client-side signals) only need to work for browsers, where they work best.
 - **Browsers: client-side signals.** [Turnstile](/articles/cloudflare-l7-security-recommendations/#turnstile) protects sign-in, sign-up and password reset; validate every token server-side with [Siteverify](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/). With [pre-clearance](https://developers.cloudflare.com/cloudflare-challenges/concepts/clearance/#pre-clearance-support-in-turnstile), a solved widget also issues a `cf_clearance` cookie that later WAF challenges on the same zone honor. [Precursor](https://developers.cloudflare.com/cloudflare-challenges/precursor/) collects client-side signals throughout the session: in Armed mode they influence the bot score and can invalidate clearance mid-session. Start in Monitor mode. Sign-in pages in an app's WebView can [use Turnstile](https://developers.cloudflare.com/turnstile/get-started/mobile-implementation/) too.
 
 > _**Note**: allowing your own app by its JA3/JA4 fingerprint is tempting, but Cloudflare [advises against it](https://developers.cloudflare.com/bots/concepts/feedback-loop/#recommendations-after-submitting-a-false-positive) for apps that may be abused. A fingerprint identifies a TLS library, not your app._
@@ -151,155 +157,202 @@ The backend knows what the network can't: whether the password was correct, how 
 
 ## Example: Security Rules Logic Flow
 
-The flow below puts the three layers together. It classifies the client surface first and lets the verified bots you want through, then narrows by endpoint, session, account and value.
+The flow below puts the three layers together. It classifies the client surface first and puts internal and partner tools behind an identity gate. On the public web, it lets the verified bots and trusted callers you want through, then weighs the bot score against more signals. After that, it narrows by endpoint, session, account and value. Rate limiting applies in every lane.
 
 <figure style="margin: 2rem 0; overflow-x: auto;">
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 582" preserveAspectRatio="xMidYMid meet" style="width:100%;min-width:600px;max-width:760px;height:auto;font-family:system-ui,sans-serif;display:block;margin:0 auto;" role="img" aria-label="Example security rules logic flow. An incoming request is first classified by client surface. Web frontend: first check whether the request comes from a verified bot. Skip the categories you want, such as search engines, monitoring and feed fetchers, and block unwanted ones, such as AI training crawlers. Requests that are not from a verified bot get a bot score check: block bot score 1, challenge or block scores 2 to 29, and send scores 30 to 99 on to the endpoint check. Identity endpoints such as login, signup and password reset use Turnstile with server-side Siteverify and an ephemeral ID, then allow or block. Value endpoints such as payments and transfers use velocity checks with limits per session, account and action, then allow, step up or block. Other authenticated calls need recent client proof, a valid cf_clearance cookie checked by a challenge action, then allow, step up or block. Native app and API: do not reuse the web rules. First check for the genuine app through platform attestation and a short-lived JWT. App API calls use JWT Validation with schema checks and limits by claim, then allow or block. Logins in a WebView use Turnstile with Siteverify and an ephemeral ID, then allow or block. Allowed requests reach the backend with forwarded signals, and the application makes the final call. Every block and challenge is logged for review and tuning.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 750" preserveAspectRatio="xMidYMid meet" style="width:100%;min-width:600px;max-width:760px;height:auto;font-family:system-ui,sans-serif;display:block;margin:0 auto;" role="img" aria-label="Example security rules logic flow. An incoming request is first classified by client surface. Internal and partner tools, such as admin consoles and partner portals, sit behind an identity-gated edge: Cloudflare Access requires SSO with MFA for people and a service token or mTLS for services and agents, and Tunnel leaves no path to the origin around Access. Authorized callers are allowed and anonymous ones are denied. Web frontend: first check for trusted automation. Skip the verified bot categories you want, such as search engines, monitoring and feed fetchers, and your own services and partners identified by mTLS or an IP list. Block unwanted verified bots, such as AI training crawlers. Everything else gets a bot score. Scores 1 to 29 are combined with more signals, such as detection IDs, JA4 Signals, ASN, corporate proxy, Attack Score, leaked credentials and the schema profile, to allow, rate limit, challenge or block, because no single signal decides. Scores 30 to 99 continue to the endpoint check. Identity endpoints such as login, signup and password reset use Turnstile with server-side Siteverify and an ephemeral ID, then allow or block. Value endpoints such as payments and transfers use velocity checks with limits per session, account and action, then allow, step up or block. Other authenticated calls need recent client proof, a valid cf_clearance cookie checked by a challenge action, then allow, step up or block. Native app and API: do not reuse the web rules. First check for the genuine app through platform attestation and a short-lived JWT. App API calls use JWT Validation with schema checks and limits by claim, then allow or block. Logins in a WebView use Turnstile with Siteverify and an ephemeral ID, then allow or block. Rate limiting applies in every lane and caps operations per IP, JA4, session or JWT claim, including skipped verified bots and partners, because it runs after custom rules. Allowed requests reach the backend with forwarded signals, and the application makes the final call. Every block and challenge is logged for review and tuning.">
 <title>Example security rules logic flow</title>
-<style>.lf-t{fill:currentColor;font-size:13px;font-weight:600}.lf-t2{fill:currentColor;font-size:12.5px;font-weight:600}.lf-f{fill:currentColor;font-size:12px;font-weight:600}.lf-s{fill:currentColor;font-size:11px;opacity:.72}.lf-p{fill:currentColor;font-size:10.5px;font-weight:600}.lf-kc{fill:#f6821f;font-size:11px;font-weight:700;letter-spacing:.07em}.lf-box{fill:none;stroke:currentColor;stroke-opacity:.5;stroke-width:1.2}.lf-hd{fill:#f6821f;fill-opacity:.1;stroke:#f6821f;stroke-width:1.2}.lf-ft{fill:#f6821f;fill-opacity:.07}.lf-acc{fill:#f6821f}.lf-ln{fill:none;stroke:currentColor;stroke-opacity:.55;stroke-width:1.3}.lf-ok{fill:#1f9d55;fill-opacity:.16;stroke:#1f9d55;stroke-width:1.2}.lf-no{fill:#d64541;fill-opacity:.16;stroke:#d64541;stroke-width:1.2}.lf-up{fill:#e0a100;fill-opacity:.18;stroke:#d99a00;stroke-width:1.2}</style>
+<style>.lf-t{fill:currentColor;font-size:13px;font-weight:600}.lf-t2{fill:currentColor;font-size:12.5px;font-weight:600}.lf-f{fill:currentColor;font-size:12px;font-weight:600}.lf-s{fill:currentColor;font-size:11px;opacity:.72}.lf-p{fill:currentColor;font-size:10.5px;font-weight:600}.lf-kc{fill:#f6821f;font-size:11px;font-weight:700;letter-spacing:.07em}.lf-box{fill:none;stroke:currentColor;stroke-opacity:.5;stroke-width:1.2}.lf-hd{fill:#f6821f;fill-opacity:.1;stroke:#f6821f;stroke-width:1.2}.lf-ft{fill:#f6821f;fill-opacity:.07}.lf-rl{fill:#f6821f;fill-opacity:.04;stroke:#f6821f;stroke-opacity:.8;stroke-width:1.2;stroke-dasharray:5 3}.lf-acc{fill:#f6821f}.lf-ln{fill:none;stroke:currentColor;stroke-opacity:.55;stroke-width:1.3}.lf-ok{fill:#1f9d55;fill-opacity:.16;stroke:#1f9d55;stroke-width:1.2}.lf-no{fill:#d64541;fill-opacity:.16;stroke:#d64541;stroke-width:1.2}.lf-up{fill:#e0a100;fill-opacity:.18;stroke:#d99a00;stroke-width:1.2}</style>
 <defs><marker id="lf2a" markerWidth="8" markerHeight="6" refX="7.5" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6Z" fill="currentColor" fill-opacity="0.55"/></marker></defs>
 <rect x="250" y="8" width="260" height="46" rx="6" class="lf-box"/>
 <text x="380" y="26" text-anchor="middle" class="lf-kc">INCOMING REQUEST</text>
 <text x="380" y="44" text-anchor="middle" class="lf-t">Which client surface is this?</text>
 <path d="M380,54 V66 H239 V78" class="lf-ln" marker-end="url(#lf2a)"/>
 <path d="M380,66 H621 V78" class="lf-ln" marker-end="url(#lf2a)"/>
+<path d="M480,66 V261 H488" class="lf-ln" marker-end="url(#lf2a)"/>
 <rect x="8" y="80" width="462" height="26" rx="4" class="lf-hd"/>
 <text x="20" y="97" class="lf-kc">WEB FRONTEND</text>
 <text x="458" y="97" text-anchor="end" class="lf-s">browser signals available</text>
 <rect x="490" y="80" width="262" height="26" rx="4" class="lf-hd"/>
-<text x="502" y="97" class="lf-kc">NATIVE APP &amp; API</text>
-<text x="740" y="97" text-anchor="end" class="lf-s">app identity</text>
-<text x="494" y="124" class="lf-s">Don't reuse the web rules. First:</text>
-<text x="12" y="124" class="lf-s">Verified bots first, by category:</text>
-<rect x="8" y="134" width="180" height="52" rx="6" class="lf-box"/>
-<text x="98" y="155" text-anchor="middle" class="lf-t">Verified bot?</text>
-<text x="98" y="173" text-anchor="middle" class="lf-s">cf.verified_bot_category</text>
-<path d="M188,160 H210 V146 H228" class="lf-ln" marker-end="url(#lf2a)"/>
-<path d="M210,160 V174 H228" class="lf-ln" marker-end="url(#lf2a)"/>
-<text x="199" y="154" text-anchor="middle" class="lf-s">yes</text>
-<rect x="230" y="135" width="240" height="22" rx="11" class="lf-ok"/>
-<text x="350" y="150" text-anchor="middle" class="lf-p">search, monitoring, feeds → skip</text>
-<rect x="230" y="163" width="240" height="22" rx="11" class="lf-no"/>
-<text x="350" y="178" text-anchor="middle" class="lf-p">AI training, unwanted → block</text>
-<path d="M98,186 V198 H81 V210" class="lf-ln" marker-end="url(#lf2a)"/>
-<path d="M98,198 H397 V210" class="lf-ln" marker-end="url(#lf2a)"/>
-<path d="M239,198 V210" class="lf-ln" marker-end="url(#lf2a)"/>
-<text x="104" y="195" class="lf-s">no</text>
-<rect x="8" y="212" width="146" height="52" rx="6" class="lf-box"/>
-<text x="81" y="233" text-anchor="middle" class="lf-t">Score 1</text>
-<text x="81" y="251" text-anchor="middle" class="lf-s">definitely automated</text>
-<rect x="166" y="212" width="146" height="52" rx="6" class="lf-box"/>
-<text x="239" y="233" text-anchor="middle" class="lf-t">Score 2–29</text>
-<text x="239" y="251" text-anchor="middle" class="lf-s">likely automated</text>
-<rect x="324" y="212" width="146" height="52" rx="6" class="lf-box"/>
-<text x="397" y="233" text-anchor="middle" class="lf-t">Score 30–99</text>
-<text x="397" y="251" text-anchor="middle" class="lf-s">likely human, continue</text>
-<rect x="490" y="134" width="262" height="52" rx="6" class="lf-box"/>
-<text x="621" y="155" text-anchor="middle" class="lf-t">Genuine app?</text>
-<text x="621" y="173" text-anchor="middle" class="lf-s">platform attestation → short-lived JWT</text>
-<path d="M81,264 V274" class="lf-ln" marker-end="url(#lf2a)"/>
-<rect x="51" y="276" width="60" height="22" rx="11" class="lf-no"/>
-<text x="81" y="291" text-anchor="middle" class="lf-p">block</text>
-<path d="M239,264 V274" class="lf-ln" marker-end="url(#lf2a)"/>
-<rect x="177" y="276" width="124" height="22" rx="11" class="lf-up"/>
-<text x="239" y="291" text-anchor="middle" class="lf-p">challenge or block</text>
-<path d="M397,264 V308" class="lf-ln" marker-end="url(#lf2a)"/>
-<path d="M621,186 V308" class="lf-ln" marker-end="url(#lf2a)"/>
-<polygon points="339,330 397,310 455,330 397,350" class="lf-box"/>
-<text x="397" y="334" text-anchor="middle" class="lf-t2">Endpoint?</text>
-<polygon points="563,330 621,310 679,330 621,350" class="lf-box"/>
-<text x="621" y="334" text-anchor="middle" class="lf-t2">Endpoint?</text>
-<path d="M397,350 V364 H81 V376" class="lf-ln" marker-end="url(#lf2a)"/>
-<path d="M239,364 V376" class="lf-ln" marker-end="url(#lf2a)"/>
-<path d="M397,364 V376" class="lf-ln" marker-end="url(#lf2a)"/>
-<path d="M621,350 V364 H552 V376" class="lf-ln" marker-end="url(#lf2a)"/>
-<path d="M621,364 H690 V376" class="lf-ln" marker-end="url(#lf2a)"/>
-<rect x="8" y="378" width="146" height="102" rx="6" class="lf-box"/>
-<text x="20" y="398" class="lf-kc">IDENTITY</text>
-<text x="20" y="415" class="lf-s">login · signup · reset</text>
-<text x="20" y="438" class="lf-t2">Turnstile</text>
-<text x="20" y="455" class="lf-s">+ Siteverify on server</text>
-<text x="20" y="471" class="lf-s">+ ephemeral ID</text>
-<rect x="166" y="378" width="146" height="102" rx="6" class="lf-box"/>
-<text x="178" y="398" class="lf-kc">VALUE</text>
-<text x="178" y="415" class="lf-s">payment · transfer</text>
-<text x="178" y="438" class="lf-t2">Velocity checks</text>
-<text x="178" y="455" class="lf-s">limits per session,</text>
-<text x="178" y="471" class="lf-s">account and action</text>
-<rect x="324" y="378" width="146" height="102" rx="6" class="lf-box"/>
-<text x="336" y="398" class="lf-kc">AUTHENTICATED</text>
-<text x="336" y="415" class="lf-s">other protected calls</text>
-<text x="336" y="438" class="lf-t2">Recent proof?</text>
-<text x="336" y="455" class="lf-s">valid cf_clearance via</text>
-<text x="336" y="471" class="lf-s">a challenge action</text>
-<rect x="490" y="378" width="125" height="102" rx="6" class="lf-box"/>
-<text x="502" y="398" class="lf-kc">APP API CALL</text>
-<text x="502" y="415" class="lf-s">every API endpoint</text>
-<text x="502" y="438" class="lf-t2">JWT Validation</text>
-<text x="502" y="455" class="lf-s">+ schema checks</text>
-<text x="502" y="471" class="lf-s">+ limits by claim</text>
-<rect x="627" y="378" width="125" height="102" rx="6" class="lf-box"/>
-<text x="639" y="398" class="lf-kc">WEBVIEW LOGIN</text>
-<text x="639" y="415" class="lf-s">login · signup</text>
-<text x="639" y="438" class="lf-t2">Turnstile</text>
-<text x="639" y="455" class="lf-s">+ Siteverify</text>
-<text x="639" y="471" class="lf-s">+ ephemeral ID</text>
-<rect x="8" y="490" width="70" height="22" rx="11" class="lf-ok"/>
-<text x="43" y="505" text-anchor="middle" class="lf-p">allow</text>
-<rect x="84" y="490" width="70" height="22" rx="11" class="lf-no"/>
-<text x="119" y="505" text-anchor="middle" class="lf-p">block</text>
-<rect x="166" y="490" width="42" height="22" rx="11" class="lf-ok"/>
-<text x="187" y="505" text-anchor="middle" class="lf-p">allow</text>
-<rect x="215" y="490" width="48" height="22" rx="11" class="lf-up"/>
-<text x="239" y="505" text-anchor="middle" class="lf-p">step up</text>
-<rect x="270" y="490" width="42" height="22" rx="11" class="lf-no"/>
-<text x="291" y="505" text-anchor="middle" class="lf-p">block</text>
-<rect x="324" y="490" width="42" height="22" rx="11" class="lf-ok"/>
-<text x="345" y="505" text-anchor="middle" class="lf-p">allow</text>
-<rect x="373" y="490" width="48" height="22" rx="11" class="lf-up"/>
-<text x="397" y="505" text-anchor="middle" class="lf-p">step up</text>
-<rect x="428" y="490" width="42" height="22" rx="11" class="lf-no"/>
-<text x="449" y="505" text-anchor="middle" class="lf-p">block</text>
-<rect x="490" y="490" width="59" height="22" rx="11" class="lf-ok"/>
-<text x="519.5" y="505" text-anchor="middle" class="lf-p">allow</text>
-<rect x="556" y="490" width="59" height="22" rx="11" class="lf-no"/>
-<text x="585.5" y="505" text-anchor="middle" class="lf-p">block</text>
-<rect x="627" y="490" width="59" height="22" rx="11" class="lf-ok"/>
-<text x="656.5" y="505" text-anchor="middle" class="lf-p">allow</text>
-<rect x="693" y="490" width="59" height="22" rx="11" class="lf-no"/>
-<text x="722.5" y="505" text-anchor="middle" class="lf-p">block</text>
-<rect x="8" y="528" width="744" height="46" rx="4" class="lf-ft"/>
-<rect x="8" y="528" width="4" height="46" class="lf-acc"/>
-<text x="22" y="547" class="lf-f">Allowed requests reach the backend with forwarded signals; the application makes the final call.</text>
-<text x="22" y="565" class="lf-s">Log every block and challenge, review them in Security Analytics, and tune thresholds and exceptions.</text>
+<text x="502" y="97" class="lf-kc">INTERNAL &amp; PARTNER</text>
+<text x="740" y="97" text-anchor="end" class="lf-s">known identities</text>
+<text x="12" y="124" class="lf-s">Verified bots and trusted callers first:</text>
+<text x="494" y="124" class="lf-s">Admin consoles, partner portals:</text>
+<rect x="8" y="134" width="180" height="66" rx="6" class="lf-box"/>
+<text x="98" y="155" text-anchor="middle" class="lf-t">Trusted automation?</text>
+<text x="98" y="173" text-anchor="middle" class="lf-s">verified bot category</text>
+<text x="98" y="189" text-anchor="middle" class="lf-s">own services · partners</text>
+<path d="M188,167 H228" class="lf-ln" marker-end="url(#lf2a)"/>
+<path d="M214,167 V144 H228" class="lf-ln" marker-end="url(#lf2a)"/>
+<path d="M214,167 V190 H228" class="lf-ln" marker-end="url(#lf2a)"/>
+<text x="201" y="161" text-anchor="middle" class="lf-s">yes</text>
+<rect x="230" y="134" width="240" height="20" rx="10" class="lf-ok"/>
+<text x="350" y="148" text-anchor="middle" class="lf-p">search, monitoring, feeds → skip</text>
+<rect x="230" y="157" width="240" height="20" rx="10" class="lf-ok"/>
+<text x="350" y="171" text-anchor="middle" class="lf-p">own services, partners (mTLS) → skip</text>
+<rect x="230" y="180" width="240" height="20" rx="10" class="lf-no"/>
+<text x="350" y="194" text-anchor="middle" class="lf-p">AI training, unwanted → block</text>
+<path d="M98,200 V212 H81 V222" class="lf-ln" marker-end="url(#lf2a)"/>
+<path d="M98,212 H397 V222" class="lf-ln" marker-end="url(#lf2a)"/>
+<path d="M239,212 V222" class="lf-ln" marker-end="url(#lf2a)"/>
+<text x="104" y="209" class="lf-s">no</text>
+<rect x="8" y="224" width="146" height="52" rx="6" class="lf-box"/>
+<text x="81" y="245" text-anchor="middle" class="lf-t">Score 1</text>
+<text x="81" y="263" text-anchor="middle" class="lf-s">definitely automated</text>
+<rect x="166" y="224" width="146" height="52" rx="6" class="lf-box"/>
+<text x="239" y="245" text-anchor="middle" class="lf-t">Score 2–29</text>
+<text x="239" y="263" text-anchor="middle" class="lf-s">likely automated</text>
+<rect x="324" y="224" width="146" height="52" rx="6" class="lf-box"/>
+<text x="397" y="245" text-anchor="middle" class="lf-t">Score 30–99</text>
+<text x="397" y="263" text-anchor="middle" class="lf-s">likely human, continue</text>
+<path d="M81,276 V288" class="lf-ln" marker-end="url(#lf2a)"/>
+<path d="M239,276 V288" class="lf-ln" marker-end="url(#lf2a)"/>
+<path d="M397,276 V418" class="lf-ln" marker-end="url(#lf2a)"/>
+<rect x="8" y="290" width="304" height="84" rx="6" class="lf-box"/>
+<text x="20" y="310" class="lf-kc">MORE SIGNALS</text>
+<text x="20" y="330" class="lf-t2">No single signal decides</text>
+<text x="20" y="348" class="lf-s">detection IDs · JA4 Signals · ASN · corporate proxy</text>
+<text x="20" y="364" class="lf-s">Attack Score · leaked credentials · schema profile</text>
+<rect x="8" y="384" width="64" height="22" rx="11" class="lf-ok"/>
+<text x="40" y="399" text-anchor="middle" class="lf-p">allow</text>
+<rect x="80" y="384" width="78" height="22" rx="11" class="lf-up"/>
+<text x="119" y="399" text-anchor="middle" class="lf-p">rate limit</text>
+<rect x="166" y="384" width="76" height="22" rx="11" class="lf-up"/>
+<text x="204" y="399" text-anchor="middle" class="lf-p">challenge</text>
+<rect x="250" y="384" width="62" height="22" rx="11" class="lf-no"/>
+<text x="281" y="399" text-anchor="middle" class="lf-p">block</text>
+<rect x="490" y="134" width="262" height="66" rx="6" class="lf-box"/>
+<text x="621" y="155" text-anchor="middle" class="lf-t">Identity-gated edge</text>
+<text x="621" y="173" text-anchor="middle" class="lf-s">Access: SSO + MFA · service tokens · mTLS</text>
+<text x="621" y="189" text-anchor="middle" class="lf-s">Tunnel: no origin path around Access</text>
+<rect x="490" y="210" width="127" height="22" rx="11" class="lf-ok"/>
+<text x="553.5" y="225" text-anchor="middle" class="lf-p">authorized → allow</text>
+<rect x="625" y="210" width="127" height="22" rx="11" class="lf-no"/>
+<text x="688.5" y="225" text-anchor="middle" class="lf-p">anonymous → deny</text>
+<rect x="490" y="248" width="262" height="26" rx="4" class="lf-hd"/>
+<text x="502" y="265" class="lf-kc">NATIVE APP &amp; API</text>
+<text x="740" y="265" text-anchor="end" class="lf-s">app identity</text>
+<text x="494" y="292" class="lf-s">Don't reuse the web rules. First:</text>
+<rect x="490" y="302" width="262" height="52" rx="6" class="lf-box"/>
+<text x="621" y="323" text-anchor="middle" class="lf-t">Genuine app?</text>
+<text x="621" y="341" text-anchor="middle" class="lf-s">platform attestation → short-lived JWT</text>
+<path d="M621,354 V418" class="lf-ln" marker-end="url(#lf2a)"/>
+<polygon points="339,440 397,420 455,440 397,460" class="lf-box"/>
+<text x="397" y="444" text-anchor="middle" class="lf-t2">Endpoint?</text>
+<polygon points="563,440 621,420 679,440 621,460" class="lf-box"/>
+<text x="621" y="444" text-anchor="middle" class="lf-t2">Endpoint?</text>
+<path d="M397,460 V474 H81 V486" class="lf-ln" marker-end="url(#lf2a)"/>
+<path d="M239,474 V486" class="lf-ln" marker-end="url(#lf2a)"/>
+<path d="M397,474 V486" class="lf-ln" marker-end="url(#lf2a)"/>
+<path d="M621,460 V474 H552 V486" class="lf-ln" marker-end="url(#lf2a)"/>
+<path d="M621,474 H690 V486" class="lf-ln" marker-end="url(#lf2a)"/>
+<rect x="8" y="488" width="146" height="102" rx="6" class="lf-box"/>
+<text x="20" y="508" class="lf-kc">IDENTITY</text>
+<text x="20" y="525" class="lf-s">login · signup · reset</text>
+<text x="20" y="548" class="lf-t2">Turnstile</text>
+<text x="20" y="565" class="lf-s">+ Siteverify on server</text>
+<text x="20" y="581" class="lf-s">+ ephemeral ID</text>
+<rect x="166" y="488" width="146" height="102" rx="6" class="lf-box"/>
+<text x="178" y="508" class="lf-kc">VALUE</text>
+<text x="178" y="525" class="lf-s">payment · transfer</text>
+<text x="178" y="548" class="lf-t2">Velocity checks</text>
+<text x="178" y="565" class="lf-s">limits per session,</text>
+<text x="178" y="581" class="lf-s">account and action</text>
+<rect x="324" y="488" width="146" height="102" rx="6" class="lf-box"/>
+<text x="336" y="508" class="lf-kc">AUTHENTICATED</text>
+<text x="336" y="525" class="lf-s">other protected calls</text>
+<text x="336" y="548" class="lf-t2">Recent proof?</text>
+<text x="336" y="565" class="lf-s">valid cf_clearance via</text>
+<text x="336" y="581" class="lf-s">a challenge action</text>
+<rect x="490" y="488" width="125" height="102" rx="6" class="lf-box"/>
+<text x="502" y="508" class="lf-kc">APP API CALL</text>
+<text x="502" y="525" class="lf-s">every API endpoint</text>
+<text x="502" y="548" class="lf-t2">JWT Validation</text>
+<text x="502" y="565" class="lf-s">+ schema checks</text>
+<text x="502" y="581" class="lf-s">+ limits by claim</text>
+<rect x="627" y="488" width="125" height="102" rx="6" class="lf-box"/>
+<text x="639" y="508" class="lf-kc">WEBVIEW LOGIN</text>
+<text x="639" y="525" class="lf-s">login · signup</text>
+<text x="639" y="548" class="lf-t2">Turnstile</text>
+<text x="639" y="565" class="lf-s">+ Siteverify</text>
+<text x="639" y="581" class="lf-s">+ ephemeral ID</text>
+<rect x="8" y="600" width="70" height="22" rx="11" class="lf-ok"/>
+<text x="43" y="615" text-anchor="middle" class="lf-p">allow</text>
+<rect x="84" y="600" width="70" height="22" rx="11" class="lf-no"/>
+<text x="119" y="615" text-anchor="middle" class="lf-p">block</text>
+<rect x="166" y="600" width="42" height="22" rx="11" class="lf-ok"/>
+<text x="187" y="615" text-anchor="middle" class="lf-p">allow</text>
+<rect x="215" y="600" width="48" height="22" rx="11" class="lf-up"/>
+<text x="239" y="615" text-anchor="middle" class="lf-p">step up</text>
+<rect x="270" y="600" width="42" height="22" rx="11" class="lf-no"/>
+<text x="291" y="615" text-anchor="middle" class="lf-p">block</text>
+<rect x="324" y="600" width="42" height="22" rx="11" class="lf-ok"/>
+<text x="345" y="615" text-anchor="middle" class="lf-p">allow</text>
+<rect x="373" y="600" width="48" height="22" rx="11" class="lf-up"/>
+<text x="397" y="615" text-anchor="middle" class="lf-p">step up</text>
+<rect x="428" y="600" width="42" height="22" rx="11" class="lf-no"/>
+<text x="449" y="615" text-anchor="middle" class="lf-p">block</text>
+<rect x="490" y="600" width="59" height="22" rx="11" class="lf-ok"/>
+<text x="519.5" y="615" text-anchor="middle" class="lf-p">allow</text>
+<rect x="556" y="600" width="59" height="22" rx="11" class="lf-no"/>
+<text x="585.5" y="615" text-anchor="middle" class="lf-p">block</text>
+<rect x="627" y="600" width="59" height="22" rx="11" class="lf-ok"/>
+<text x="656.5" y="615" text-anchor="middle" class="lf-p">allow</text>
+<rect x="693" y="600" width="59" height="22" rx="11" class="lf-no"/>
+<text x="722.5" y="615" text-anchor="middle" class="lf-p">block</text>
+<rect x="8" y="636" width="744" height="48" rx="4" class="lf-rl"/>
+<text x="22" y="655" class="lf-kc">RATE LIMITING IN EVERY LANE</text>
+<text x="740" y="655" text-anchor="end" class="lf-s">runs after custom rules: skip it only on purpose</text>
+<text x="22" y="674" class="lf-s">Cap operations per IP, JA4, session or JWT claim, including skipped verified bots and partners that call too often.</text>
+<rect x="8" y="696" width="744" height="46" rx="4" class="lf-ft"/>
+<rect x="8" y="696" width="4" height="46" class="lf-acc"/>
+<text x="22" y="715" class="lf-f">Allowed requests reach the backend with forwarded signals; the application makes the final call.</text>
+<text x="22" y="733" class="lf-s">Log every block and challenge, review them in Security Analytics, and tune thresholds and exceptions.</text>
 </svg>
-<figcaption style="text-align:center;font-size:0.85rem;opacity:0.65;margin-top:0.5rem;">An example decision flow: classify the client surface first, then narrow by endpoint. Thresholds, endpoints and actions are illustrative; adapt them to your own traffic.</figcaption>
+<figcaption style="text-align:center;font-size:0.85rem;opacity:0.65;margin-top:0.5rem;">An example decision flow: classify the client surface first, let trusted automation through, combine signals instead of trusting one, then narrow by endpoint. Thresholds, endpoints and actions are illustrative; adapt them to your own traffic.</figcaption>
 </figure>
+
+No signal is perfect on its own, and not every customer wants to block a bot score of 1 outright. Your own scripts, partner integrations and unverified monitoring tools are automated by design. A request without a `User-Agent` header [scores 1](https://developers.cloudflare.com/bots/concepts/bot-score/#notes-on-detection), and some corporate proxies strip that header. So the flow lets known automation through first, then weighs the score against other signals before it acts:
+
+- **[Bot Management variables](https://developers.cloudflare.com/bots/reference/bot-management-variables/)**: [detection IDs](https://developers.cloudflare.com/bots/additional-configurations/detection-ids/) name the heuristic that matched, JA4 and [JA4 Signals](https://developers.cloudflare.com/bots/additional-configurations/ja3-ja4-fingerprint/signals-intelligence/) describe the TLS client, `cf.bot_management.corporate_proxy` marks known corporate proxies and secure web gateways, and `cf.bot_management.signed_agent` marks agents that sign their requests with Web Bot Auth.
+- **[Traffic detections](https://developers.cloudflare.com/waf/detections/)**: [Attack Score](https://developers.cloudflare.com/waf/detections/attack-score/), [leaked credentials](https://developers.cloudflare.com/waf/detections/leaked-credentials/), [malicious uploads](https://developers.cloudflare.com/waf/detections/malicious-uploads/) and [threat intelligence](https://developers.cloudflare.com/waf/detections/threat-intelligence/) score or classify every request without acting on it, so one rule can combine several of them.
+- **A positive security model.** [Application Profiles](https://developers.cloudflare.com/waf/detections/application-profiles/) learn what a valid request to each operation looks like: path variables, query parameters, headers, cookies and body fields, with their types and ranges. A request that doesn't conform sets `cf.schema_validation.learned.violated`, whether or not it matches an attack signature. A release or a new client can cause violations too, so review them in Profile Analysis before you enforce. Customers with API Security already have Schema Profiles; other Enterprise customers can ask their account team about the closed beta. See [Enforce positive security with Cloudflare Application Profiles](https://blog.cloudflare.com/application-profiles/).
+- **Request context**: hostname, path, method, ASN and country. A score that justifies a challenge on a sign-up form may only justify a log entry on a product page.
 
 How each step maps to the recommendations in [General Application Security Recommendations](/articles/cloudflare-l7-security-recommendations/):
 
 | Step | Layers | Where to start |
 | --- | --- | --- |
 | Which client surface? | Network | Separate hostnames or paths, [Allow APIs](/articles/cloudflare-l7-security-recommendations/#allow-apis), [Block Fallthrough API Requests](/articles/cloudflare-l7-security-recommendations/#block-fallthrough-api-requests) |
+| Internal and partner tools | Client, network | [Identity-gated edge](https://developers.cloudflare.com/reference-architecture/architectures/identity-gated-edge/) and its [design guide](https://developers.cloudflare.com/reference-architecture/design-guides/identity-gated-edge/), [Restrict Access to Admin Areas and Internal Applications](/articles/cloudflare-l7-security-recommendations/#restrict-access-to-admin-areas-and-internal-applications) |
 | Genuine app, app API calls | Client, network | Attestation-backed JWTs, [Enforce JWT Validation](/articles/cloudflare-l7-security-recommendations/#enforce-jwt-validation), [Block Unsigned (alg: none) JWTs](/articles/cloudflare-l7-security-recommendations/#block-unsigned-alg-none-jwts), [Rate Limit API Clients by Key or Token](/articles/cloudflare-l7-security-recommendations/#rate-limit-api-clients-by-key-or-token) |
-| Verified bots | Network | [Allow Verified Bots](/articles/cloudflare-l7-security-recommendations/#allow-verified-bots) for the categories you want; Training set to _Block_ or _Disallow_ in [AI Crawler and Agent access policies](https://developers.cloudflare.com/bots/additional-configurations/block-ai-bots/), or per crawler in [AI Crawl Control](https://developers.cloudflare.com/ai-crawl-control/features/manage-ai-crawlers/) |
-| Bot score | Network | Everything that isn't a verified bot, with the rules below, on browser hostnames only |
+| Verified bots and trusted callers | Network | [Allow Verified Bots](/articles/cloudflare-l7-security-recommendations/#allow-verified-bots) for the categories you want, [Allow APIs](/articles/cloudflare-l7-security-recommendations/#allow-apis) for your own services and partners; Training set to _Block_ or _Disallow_ in [AI Crawler and Agent access policies](https://developers.cloudflare.com/bots/additional-configurations/block-ai-bots/), or per crawler in [AI Crawl Control](https://developers.cloudflare.com/ai-crawl-control/features/manage-ai-crawlers/) |
+| Bot score and more signals | Network | Everything else on browser hostnames, combined with [Bot Management variables](https://developers.cloudflare.com/bots/reference/bot-management-variables/), [traffic detections](https://developers.cloudflare.com/waf/detections/) and [Application Profiles](https://developers.cloudflare.com/waf/detections/application-profiles/) |
 | Identity endpoints | Client, backend | [Turnstile](/articles/cloudflare-l7-security-recommendations/#turnstile), [Rate Limit Credential Stuffing](/articles/cloudflare-l7-security-recommendations/#rate-limit-credential-stuffing), [Account Takeover (ATO) Detections](/articles/cloudflare-l7-security-recommendations/#account-takeover-ato-detections) |
 | Value endpoints | Network, backend | Limits per session cookie, JWT claim or Clearance UUID ([Cookie-based Rate Limiting](/articles/cloudflare-l7-security-recommendations/#cookie-based-rate-limiting)), [Sequence Rules](https://developers.cloudflare.com/bots/additional-configurations/sequence-rules/), velocity checks in the backend |
 | Other authenticated calls | Client, network | Turnstile pre-clearance plus a challenge action, see [API / AJAX / XHR Requests](/articles/cloudflare-l7-security-recommendations/#api--ajax--xhr-requests) |
+| Rate limiting, every lane | Network, backend | [Rate limiting best practices](https://developers.cloudflare.com/waf/rate-limiting-rules/best-practices/#limiting-the-number-of-operations), [Rate Limiting Rules](/articles/cloudflare-l7-security-recommendations/#rate-limiting-rules) |
 | Every block and challenge | All | [Security Analytics](https://developers.cloudflare.com/waf/analytics/security-analytics/), [Bot Feedback Loop](https://developers.cloudflare.com/bots/concepts/feedback-loop/), [Rollout Approach and Choosing an Action](/articles/cloudflare-l7-security-recommendations/#rollout-approach-and-choosing-an-action) |
 
-As WAF custom rules, the web and app branches become a short, ordered list. The bot score fields require Enterprise Bot Management.
+As WAF custom rules, the web and app branches become a short, ordered list. Fields such as the bot score, Attack Score and schema violations require Enterprise add-ons. The Access policies of the internal and partner lane live in Cloudflare One, not in this list.
 
-1. **Skip** the verified bot categories you want, and known clients such as partner APIs, as in [Allow Verified Bots](/articles/cloudflare-l7-security-recommendations/#allow-verified-bots) and [Allow APIs](/articles/cloudflare-l7-security-recommendations/#allow-apis). List the [categories](https://developers.cloudflare.com/bots/concepts/bot/verified-bots/#legacy-categories) explicitly:
+1. **Skip** the verified bot categories you want, as in [Allow Verified Bots](/articles/cloudflare-l7-security-recommendations/#allow-verified-bots). List the [categories](https://developers.cloudflare.com/bots/concepts/bot/verified-bots/#legacy-categories) explicitly:
 
    ```text
    (http.host eq "www.example.com" and cf.verified_bot_category in {"Search Engine Crawler" "Search Engine Optimization" "Monitoring & Analytics" "Page Preview" "Feed Fetcher"})
    ```
 
-   A rule on `cf.bot_management.verified_bot` alone would skip every verified bot, AI training crawlers included. It would also skip them past the AI Crawl Control block rule, which Cloudflare adds after your own custom rules.
+   A rule on `cf.bot_management.verified_bot` alone would skip every verified bot, AI training crawlers included. It would also skip them past the AI Crawl Control block rule, which Cloudflare adds after your own custom rules. As the [skip option](https://developers.cloudflare.com/waf/custom-rules/skip/options/), choose _All remaining custom rules_ and leave rate limiting rules in place.
 
-2. **Block** the verified bots you don't want, such as AI training crawlers:
+2. **Skip** your own services and partners, as in [Allow APIs](/articles/cloudflare-l7-security-recommendations/#allow-apis). Identify them by something that is hard to fake, never by a header or user agent alone:
+
+   ```text
+   (http.host eq "www.example.com" and ip.src in $trusted_callers) or (http.host eq "partners-api.example.com" and cf.tls_client_auth.cert_verified and not cf.tls_client_auth.cert_revoked)
+   ```
+
+   An [IP list](https://developers.cloudflare.com/waf/tools/lists/custom-lists/) suits your own services, payment callbacks and monitoring. A client certificate ([mTLS](/articles/cloudflare-l7-security-recommendations/#mutual-tls-authentication)) suits partners whose IP addresses change. Narrow each condition to the paths and methods the caller needs, and again skip only the remaining custom rules.
+
+3. **Block** the verified bots you don't want, such as AI training crawlers:
 
    ```text
    (cf.verified_bot_category eq "AI Crawler")
@@ -307,25 +360,29 @@ As WAF custom rules, the web and app branches become a short, ordered list. The 
 
    Without a custom rule, set **Training** to _Block_ or _Disallow_ in [AI Crawler and Agent access policies](https://developers.cloudflare.com/bots/additional-configurations/block-ai-bots/), on any plan. Those policies also cover matching unverified bots. _Disallow_ adds `robots.txt` directives and, with Bot Preference Sync, blocks training crawlers at the edge, except mixed-purpose crawlers that also power search. To decide crawler by crawler, use [AI Crawl Control](https://developers.cloudflare.com/ai-crawl-control/features/manage-ai-crawlers/).
 
-3. **Block** app API requests without a valid token, with the exclusions explained in [Enforce JWT Validation](/articles/cloudflare-l7-security-recommendations/#enforce-jwt-validation):
+4. **Block** app API requests without a valid token, with the exclusions explained in [Enforce JWT Validation](/articles/cloudflare-l7-security-recommendations/#enforce-jwt-validation):
 
    ```text
    (http.host eq "api.example.com" and not http.request.uri.path in {"/v1/token" "/v1/token/refresh"} and http.request.method ne "OPTIONS" and not any(cf.api_gateway.tokens.valid[*] == "<TOKEN_CONFIGURATION_ID>"))
    ```
 
-4. **Block** definitely automated browser traffic:
+5. **Block** when two signals agree, such as a likely bot that also sends a likely attack payload, or a request that doesn't fit the learned profile:
 
    ```text
-   (http.host eq "www.example.com" and cf.bot_management.score eq 1)
+   (http.host eq "www.example.com" and cf.bot_management.score lt 30 and (cf.waf.score le 50 or cf.schema_validation.learned.violated))
    ```
 
-5. **Managed Challenge** likely automated page views:
+   On its own, an Attack Score between 21 and 50 can include false positives. Cloudflare recommends [combining it](https://developers.cloudflare.com/waf/detections/attack-score/#rule-recommendations) with another filter, such as the bot score, before you block.
+
+6. **Managed Challenge** likely automated page views, except known corporate proxies:
 
    ```text
-   (http.host eq "www.example.com" and cf.bot_management.score lt 30 and not cf.bot_management.static_resource and not starts_with(http.request.uri.path, "/api/"))
+   (http.host eq "www.example.com" and cf.bot_management.score lt 30 and not cf.bot_management.corporate_proxy and not cf.bot_management.static_resource and not starts_with(http.request.uri.path, "/api/"))
    ```
 
-6. **Managed Challenge** the web app's protected API calls:
+   This replaces a blanket _Block_ on score 1. Block score 1 outright once Security Analytics shows that no legitimate traffic is left at that score after rules 1 and 2. Until then, a challenge lets a misclassified person through. Where a [detection ID](https://developers.cloudflare.com/bots/additional-configurations/detection-ids/) describes the traffic you want to stop, a rule on that ID is more precise than a score threshold.
+
+7. **Managed Challenge** the web app's protected API calls:
 
    ```text
    (http.host eq "www.example.com" and starts_with(http.request.uri.path, "/api/account/"))
@@ -333,7 +390,13 @@ As WAF custom rules, the web and app branches become a short, ordered list. The 
 
    Clients that hold a valid `cf_clearance` cookie at the Managed level or higher, from Turnstile pre-clearance at sign-in or from an earlier challenge, pass without noticing. The others receive `Cf-Mitigated: challenge`, and the frontend shows Turnstile before it retries the call. That is the step-up.
 
-Rate limiting rules then handle velocity on the value endpoints, and the backend's Siteverify call enforces Turnstile on the identity endpoints.
+**Rate limiting rules** run [after custom rules](https://developers.cloudflare.com/waf/feature-interoperability/), so they also count the requests that rules 1 and 2 skipped. A skip exempts a client from the bot rules, not from limits. Use them to [limit the number of operations](https://developers.cloudflare.com/waf/rate-limiting-rules/best-practices/#limiting-the-number-of-operations) each client performs, not only to absorb floods:
+
+- **Browsers**: searches, price lookups or sign-ups per session or IP address, against scraping and bulk account creation. Velocity on the value endpoints per session, JWT claim or Clearance UUID.
+- **APIs**: calls per JWT claim or API key, and [complexity-based limits](https://developers.cloudflare.com/waf/rate-limiting-rules/request-rate/#complexity-based-rate-limiting) where the backend scores what each call costs.
+- **Verified bots and partners**: a ceiling for clients that are welcome but call too often, such as SEO crawlers. For example, match `(cf.verified_bot_category eq "Search Engine Optimization")` and count per IP address. On Enterprise, the _Block_ action can [throttle](https://developers.cloudflare.com/waf/rate-limiting-rules/parameters/#with-the-following-behavior) requests above the rate instead of blocking for a fixed duration, so the crawler slows down rather than disappears.
+
+Counting by IP address works on every plan. Counting by ASN, cookie, header, JWT claim or Clearance UUID requires Enterprise with Advanced Rate Limiting. The backend's Siteverify call enforces Turnstile on the identity endpoints.
 
 > _**Note**: never write a rule that only checks whether a `cf_clearance` cookie is present. Anyone can send a cookie with that name. A challenge action lets Cloudflare validate the cookie, its expiry and its clearance level._
 
